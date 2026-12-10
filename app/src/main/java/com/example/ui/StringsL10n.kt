@@ -77,7 +77,10 @@ data class AppCopy(
     val unlimitedFreeLabel: String,
     val sessionTimeLabel: String,
     val countryRegionLabel: String,
-    val aboutPresetTitle: String
+    val aboutPresetTitle: String,
+    val otherModeActivePrefix: String,
+    val otherModeActiveHint: String,
+    val stopActiveTunnel: String
 )
 
 fun copyForLanguage(lang: String): AppCopy {
@@ -159,7 +162,10 @@ fun copyForLanguage(lang: String): AppCopy {
             unlimitedFreeLabel = "Unlimited Free Tunnel • Zero Ads",
             sessionTimeLabel = "Session Duration",
             countryRegionLabel = "Server Location",
-            aboutPresetTitle = "Connection Architecture"
+            aboutPresetTitle = "Connection Architecture",
+            otherModeActivePrefix = "Currently active:",
+            otherModeActiveHint = "This mode stays inactive until you tap Connect (only one VPN runs at a time).",
+            stopActiveTunnel = "Stop Active"
         )
     } else {
         AppCopy(
@@ -239,7 +245,10 @@ fun copyForLanguage(lang: String): AppCopy {
             unlimitedFreeLabel = "تونل رایگان و نامحدود • بدون تبلیغات",
             sessionTimeLabel = "زمان اتصال فعال",
             countryRegionLabel = "موقعیت سرور",
-            aboutPresetTitle = "ساختار و نوع اتصال"
+            aboutPresetTitle = "ساختار و نوع اتصال",
+            otherModeActivePrefix = "تونل فعال فعلی:",
+            otherModeActiveHint = "این حالت تا زمانی که دکمه اتصال را نزنید فعال نمی‌شود (هم‌زمان فقط یک تونل اجرا می‌شود).",
+            stopActiveTunnel = "قطع تونل فعلی"
         )
     }
 }

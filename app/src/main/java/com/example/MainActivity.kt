@@ -275,34 +275,16 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                         onToggleConnect = initiateConnectOrDisconnect,
                                         onConnectWithSelectedMethod = initiateConnectOrDisconnect,
                                         onSelectConnectionMethod = { method ->
-                                            val active = connectionState is com.example.data.model.VpnConnectionState.Connected ||
-                                                connectionState is com.example.data.model.VpnConnectionState.Connecting
-                                            if (active) {
-                                                runWithVpnPermission { viewModel.setConnectionMethod(method, reconnectIfActive = true) }
-                                            } else {
-                                                viewModel.setConnectionMethod(method, reconnectIfActive = false)
-                                            }
+                                            viewModel.setConnectionMethod(method, reconnectIfActive = false)
                                         },
                                         onSelectTunnel = { profileId ->
-                                            val active = connectionState is com.example.data.model.VpnConnectionState.Connected ||
-                                                connectionState is com.example.data.model.VpnConnectionState.Connecting
-                                            if (active) {
-                                                runWithVpnPermission { viewModel.selectProfileFromDropdown(profileId) }
-                                            } else {
-                                                viewModel.selectProfileFromDropdown(profileId)
-                                            }
+                                            viewModel.selectProfileFromDropdown(profileId)
                                         },
                                         onQuickConnectWarp = {
-                                            runWithVpnPermission {
-                                                viewModel.setConnectionMethod(com.example.data.model.ConnectionMethod.AMNEZIA_WG_OBFS, reconnectIfActive = false)
-                                                viewModel.connectWithMethod(com.example.data.model.ConnectionMethod.AMNEZIA_WG_OBFS)
-                                            }
+                                            viewModel.setConnectionMethod(com.example.data.model.ConnectionMethod.AMNEZIA_WG_OBFS, reconnectIfActive = false)
                                         },
                                         onQuickConnectVpnGate = {
-                                            runWithVpnPermission {
-                                                viewModel.setConnectionMethod(com.example.data.model.ConnectionMethod.SOFTETHER_OPENVPN, reconnectIfActive = false)
-                                                viewModel.connectWithMethod(com.example.data.model.ConnectionMethod.SOFTETHER_OPENVPN)
-                                            }
+                                            viewModel.setConnectionMethod(com.example.data.model.ConnectionMethod.SOFTETHER_OPENVPN, reconnectIfActive = false)
                                         },
                                         onOpenServers = { navigateToTab(RouteServers) },
                                         onOpenVpnGate = { navigateToTab(RouteVpnGate) },
@@ -324,32 +306,29 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                         connectionState = connectionState,
                                         egressIpInfo = egressIpInfo,
                                         onSelectPreset = { preset ->
-                                            val active = connectionState is com.example.data.model.VpnConnectionState.Connected ||
-                                                connectionState is com.example.data.model.VpnConnectionState.Connecting
-                                            if (active) {
-                                                runWithVpnPermission { viewModel.setQuickVpnPreset(preset, reconnectIfActive = true) }
-                                            } else {
-                                                viewModel.setQuickVpnPreset(preset, reconnectIfActive = false)
-                                            }
+                                            viewModel.setQuickVpnPreset(preset, reconnectIfActive = false)
                                         },
                                         onSelectCountry = { country ->
-                                            val active = connectionState is com.example.data.model.VpnConnectionState.Connected ||
-                                                connectionState is com.example.data.model.VpnConnectionState.Connecting
-                                            if (active) {
-                                                runWithVpnPermission { viewModel.setQuickVpnCountry(country, reconnectIfActive = true) }
-                                            } else {
-                                                viewModel.setQuickVpnCountry(country, reconnectIfActive = false)
-                                            }
+                                            viewModel.setQuickVpnCountry(country, reconnectIfActive = false)
                                         },
                                         onToggleQuickConnect = {
-                                            val active = connectionState is com.example.data.model.VpnConnectionState.Connected ||
-                                                connectionState is com.example.data.model.VpnConnectionState.Connecting
-                                            if (active) {
+                                            val targetOrigin = when (settings.quickVpnPreset) {
+                                                com.example.data.model.QuickVpnPreset.SADAF -> com.example.data.model.ConnectionOrigin.SADAF
+                                                com.example.data.model.QuickVpnPreset.TOKSA_ROKSA -> com.example.data.model.ConnectionOrigin.TOKSA_ROKSA
+                                                com.example.data.model.QuickVpnPreset.VERDE -> com.example.data.model.ConnectionOrigin.VERDE
+                                            }
+                                            val activeOrigin = when (val st = connectionState) {
+                                                is com.example.data.model.VpnConnectionState.Connected -> st.origin
+                                                is com.example.data.model.VpnConnectionState.Connecting -> st.origin
+                                                else -> null
+                                            }
+                                            if (activeOrigin == targetOrigin) {
                                                 viewModel.toggleQuickVpnConnection()
                                             } else {
                                                 runWithVpnPermission { viewModel.toggleQuickVpnConnection() }
                                             }
                                         },
+                                        onDisconnectActive = { viewModel.disconnect() },
                                         onRefreshIp = { viewModel.checkEgressIp(silent = true) }
                                     )
                                 }

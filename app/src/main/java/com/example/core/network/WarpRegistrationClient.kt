@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit
  */
 class WarpRegistrationClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(DohDns())
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
@@ -68,7 +69,8 @@ class WarpRegistrationClient(
 
             val apiAttempts = listOf(
                 Triple("https://api.cloudflareclient.com/v0a2483/reg", "a-6.30-2483", "okhttp/4.12.0"),
-                Triple("https://api.cloudflareclient.com/v0a2158/reg", "a-6.3-2158", "okhttp/3.12.1")
+                Triple("https://api.cloudflareclient.com/v0a2158/reg", "a-6.3-2158", "okhttp/3.12.1"),
+                Triple("https://api.cloudflareclient.com/v0a1922/reg", "a-6.1-1922", "okhttp/3.12.1")
             )
             var responseBody: String? = null
             var lastError: Throwable? = null
@@ -163,16 +165,23 @@ class WarpRegistrationClient(
             "162.159.192.1" to 2408,
             "162.159.192.2" to 4500,
             "162.159.192.3" to 500,
+            "162.159.192.7" to 854,
             "162.159.193.1" to 2408,
             "162.159.193.2" to 1701,
+            "162.159.193.5" to 894,
             "162.159.195.1" to 4500,
+            "162.159.195.2" to 908,
             "188.114.96.1" to 2408,
             "188.114.96.3" to 854,
+            "188.114.96.7" to 928,
             "188.114.97.1" to 894,
             "188.114.97.2" to 878,
+            "188.114.97.5" to 955,
             "188.114.98.1" to 908,
+            "188.114.98.4" to 2371,
             "188.114.99.1" to 928,
-            "188.114.99.2" to 880
+            "188.114.99.2" to 880,
+            "188.114.99.6" to 4198
         )
 
         coroutineScope {

@@ -18,6 +18,8 @@ import androidx.core.app.NotificationCompat
 import com.example.AzadNetApp
 import com.example.MainActivity
 import com.example.R
+import com.example.core.network.DohDns
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.TunnelEngineType
 import com.example.data.model.VpnConnectionState
 import io.nekohasekai.libbox.CommandClient
@@ -27,6 +29,7 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -70,7 +73,12 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     private var commandClient: CommandClient? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    @Volatile
+    private var underlyingNetwork: Network? = null
+    private val dohDns by lazy { DohDns() }
+
     private var activeAttemptId: Long = 0L
+    private var activeOrigin: ConnectionOrigin = ConnectionOrigin.HOME
     private var activeProfileId: String = ""
     private var activeProfileName: String = "Sing-Box"
     private var activeProtocolLabel: String = "VLESS"
@@ -84,21 +92,26 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                isServiceRunning = true
                 stopJob?.cancel()
                 stopJob = null
                 activeAttemptId = intent.getLongExtra(EXTRA_ATTEMPT_ID, 0L)
+                activeOrigin = runCatching {
+                    ConnectionOrigin.valueOf(intent.getStringExtra(EXTRA_ORIGIN) ?: ConnectionOrigin.HOME.name)
+                }.getOrDefault(ConnectionOrigin.HOME)
                 activeProfileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
                 activeProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME) ?: "Sing-Box"
                 activeProtocolLabel = intent.getStringExtra(EXTRA_PROTOCOL_LABEL) ?: "Proxy"
                 val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 0)
                 val configJson = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 if (configJson.isNullOrBlank()) {
+                    isServiceRunning = false
                     vpnStateRepo.updateState(VpnConnectionState.Error("Empty Sing-Box configuration"), activeAttemptId)
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 promoteToForeground("Connecting to $activeProfileName...")
-                startEngine(configJson, mixedPort, activeAttemptId)
+                startEngine(configJson, mixedPort, activeAttemptId, activeOrigin)
             }
             ACTION_STOP -> {
                 stopEngine()
@@ -107,16 +120,18 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         return START_NOT_STICKY
     }
 
-    private fun startEngine(configJson: String, mixedPort: Int, attemptId: Long) {
-        startJob?.cancel()
+    private fun startEngine(configJson: String, mixedPort: Int, attemptId: Long, origin: ConnectionOrigin) {
+        val prevStartJob = startJob
         startJob = serviceScope.launch {
+            runCatching { prevStartJob?.cancel(); prevStartJob?.join() }
             try {
                 vpnStateRepo.updateState(
                     VpnConnectionState.Connecting(
                         profileId = activeProfileId,
                         profileName = activeProfileName,
                         engineType = TunnelEngineType.SING_BOX,
-                        connectingPhase = "بررسی و بارگذاری هسته Sing-Box..."
+                        connectingPhase = "بررسی و بارگذاری هسته Sing-Box...",
+                        origin = origin
                     ),
                     attemptId
                 )
@@ -134,7 +149,8 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                         profileId = activeProfileId,
                         profileName = activeProfileName,
                         engineType = TunnelEngineType.SING_BOX,
-                        connectingPhase = "در حال تست هندشیک TLS/Proxy و عبور ترافیک..."
+                        connectingPhase = "در حال تست هندشیک TLS/Proxy و عبور ترافیک...",
+                        origin = origin
                     ),
                     attemptId
                 )
@@ -166,13 +182,14 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                         profileName = activeProfileName,
                         protocolLabel = activeProtocolLabel,
                         engineType = TunnelEngineType.SING_BOX,
-                        startedAtMs = startedAtMs
+                        startedAtMs = startedAtMs,
+                        origin = origin
                     ),
                     attemptId
                 )
                 vpnStateRepo.appendLog("Sing-Box tunnel VERIFIED & UP: $activeProfileName")
                 promoteToForeground("Connected: $activeProfileName ($activeProtocolLabel)")
-                startCommandClientStats(attemptId)
+                startCommandClientStats(attemptId, origin)
             } catch (_: CancellationException) {
                 // Normal cancellation
             } catch (t: Throwable) {
@@ -218,7 +235,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         return Result.failure(lastError ?: IllegalStateException("Tunnel egress probe failed"))
     }
 
-    private fun startCommandClientStats(attemptId: Long) {
+    private fun startCommandClientStats(attemptId: Long, origin: ConnectionOrigin) {
         runCatching {
             val options = CommandClientOptions().apply {
                 addCommand(Libbox.CommandStatus)
@@ -256,7 +273,8 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                                 downlinkBps = message.downlink,
                                 uplinkTotal = message.uplinkTotal,
                                 downlinkTotal = message.downlinkTotal,
-                                activeConnections = message.connectionsIn
+                                activeConnections = message.connectionsIn,
+                                origin = origin
                             ),
                             attemptId
                         )
@@ -291,6 +309,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         unregisterDefaultMonitor()
 
         if (stopServiceAfter) {
+            isServiceRunning = false
             if (vpnStateRepo.isCurrentAttempt(attemptId) && vpnStateRepo.connectionState.value !is VpnConnectionState.Error) {
                 vpnStateRepo.updateState(VpnConnectionState.Disconnected, attemptId)
             }
@@ -313,6 +332,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         startJob?.cancel()
         stopEngineInternal(stopServiceAfter = false)
         serviceScope.cancel()
@@ -342,22 +362,22 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
 
         if (options.autoRoute) {
-            var hasRoute = false
-            val r4 = options.inet4RouteAddress
-            while (r4.hasNext()) {
-                val p = r4.next()
-                builder.addRoute(p.address(), p.prefix())
-                hasRoute = true
-            }
-            if (!hasRoute) builder.addRoute("0.0.0.0", 0)
-
-            val r6 = options.inet6RouteAddress
-            while (r6.hasNext()) {
-                val p = r6.next()
-                builder.addRoute(p.address(), p.prefix())
-            }
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                var hasRoute = false
+                val r4 = options.inet4RouteAddress
+                while (r4.hasNext()) {
+                    val p = r4.next()
+                    builder.addRoute(p.address(), p.prefix())
+                    hasRoute = true
+                }
+                if (!hasRoute) builder.addRoute("0.0.0.0", 0)
+
+                val r6 = options.inet6RouteAddress
+                while (r6.hasNext()) {
+                    val p = r6.next()
+                    builder.addRoute(p.address(), p.prefix())
+                }
+
                 val ex4 = options.inet4RouteExcludeAddress
                 while (ex4.hasNext()) {
                     val p = ex4.next()
@@ -370,6 +390,39 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                     val p = ex6.next()
                     runCatching {
                         builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    }
+                }
+            } else {
+                // On Android < 13, Builder.excludeRoute is unavailable; use Sing-Box computed inverse route ranges
+                var hasRange4 = false
+                val rr4 = options.inet4RouteRange
+                while (rr4.hasNext()) {
+                    val p = rr4.next()
+                    builder.addRoute(p.address(), p.prefix())
+                    hasRange4 = true
+                }
+                if (!hasRange4) {
+                    val r4 = options.inet4RouteAddress
+                    while (r4.hasNext()) {
+                        val p = r4.next()
+                        builder.addRoute(p.address(), p.prefix())
+                        hasRange4 = true
+                    }
+                }
+                if (!hasRange4) builder.addRoute("0.0.0.0", 0)
+
+                var hasRange6 = false
+                val rr6 = options.inet6RouteRange
+                while (rr6.hasNext()) {
+                    val p = rr6.next()
+                    builder.addRoute(p.address(), p.prefix())
+                    hasRange6 = true
+                }
+                if (!hasRange6) {
+                    val r6 = options.inet6RouteAddress
+                    while (r6.hasNext()) {
+                        val p = r6.next()
+                        builder.addRoute(p.address(), p.prefix())
                     }
                 }
             }
@@ -405,7 +458,20 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 notifyInterface(cm, network, listener)
             }
 
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    notifyInterface(cm, network, listener)
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                notifyInterface(cm, network, listener)
+            }
+
             override fun onLost(network: Network) {
+                if (underlyingNetwork == network) {
+                    underlyingNetwork = null
+                }
                 listener?.updateDefaultInterface("", -1, false, false)
             }
         }
@@ -415,7 +481,11 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         runCatching { cm.registerNetworkCallback(req, cb) }
-        cm.activeNetwork?.let { notifyInterface(cm, it, listener) }
+        cm.activeNetwork?.let { active ->
+            if (cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true) {
+                notifyInterface(cm, active, listener)
+            }
+        }
     }
 
     private fun notifyInterface(
@@ -423,13 +493,15 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         network: Network,
         listener: InterfaceUpdateListener?
     ) {
+        val caps = cm.getNetworkCapabilities(network) ?: return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
         val lp = cm.getLinkProperties(network) ?: return
         val ifaceName = lp.interfaceName ?: return
+        underlyingNetwork = network
         val ifaceIndex = runCatching {
             java.net.NetworkInterface.getByName(ifaceName)?.index ?: 0
         }.getOrDefault(0)
-        val caps = cm.getNetworkCapabilities(network)
-        val isExpensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         listener?.updateDefaultInterface(ifaceName, ifaceIndex, isExpensive, false)
     }
 
@@ -443,6 +515,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             runCatching { cm?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        underlyingNetwork = null
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -499,7 +572,49 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun clearDNSCache() {}
     override fun includeAllNetworks(): Boolean = false
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun localDNSTransport(): LocalDNSTransport = object : LocalDNSTransport {
+        override fun raw(): Boolean = false
+
+        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
+            // Raw DNS wire format is bypassed when raw() returns false
+        }
+
+        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
+            if (ctx == null || domain.isNullOrBlank()) return
+            try {
+                val cm = getSystemService(ConnectivityManager::class.java)
+                val targetNet = underlyingNetwork ?: cm?.activeNetwork?.takeIf { net ->
+                    cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
+                }
+                val systemResolved = runCatching {
+                    if (targetNet != null) targetNet.getAllByName(domain).toList()
+                    else InetAddress.getAllByName(domain).toList()
+                }.getOrDefault(emptyList())
+
+                // Detect ISP DNS sinkhole (e.g. 10.10.34.x) and fall back to encrypted DoH via 1.1.1.1
+                val hasPoisonedIp = systemResolved.any { it.hostAddress?.startsWith("10.10.34.") == true }
+                val finalAddrs = if (systemResolved.isEmpty() || hasPoisonedIp) {
+                    runCatching { dohDns.lookup(domain) }.getOrDefault(systemResolved)
+                } else {
+                    systemResolved
+                }
+
+                val filtered = when (network) {
+                    "ip4" -> finalAddrs.filterIsInstance<java.net.Inet4Address>()
+                    "ip6" -> finalAddrs.filterIsInstance<java.net.Inet6Address>()
+                    else -> finalAddrs
+                }.ifEmpty { finalAddrs }
+
+                if (filtered.isEmpty()) {
+                    ctx.errorCode(3)
+                } else {
+                    ctx.success(filtered.mapNotNull { it.hostAddress }.joinToString("\n"))
+                }
+            } catch (_: Throwable) {
+                ctx.errorCode(2)
+            }
+        }
+    }
     override fun readWIFIState(): WIFIState? = null
     override fun sendNotification(notification: Notification?) {
         notification?.body?.let { vpnStateRepo.appendLog(it) }
@@ -574,9 +689,13 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     companion object {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            internal set
         const val ACTION_START = "com.example.vpn.ACTION_START_SINGBOX"
         const val ACTION_STOP = "com.example.vpn.ACTION_STOP_SINGBOX"
         const val EXTRA_ATTEMPT_ID = "attempt_id"
+        const val EXTRA_ORIGIN = "origin"
         const val EXTRA_PROFILE_ID = "profile_id"
         const val EXTRA_PROFILE_NAME = "profile_name"
         const val EXTRA_PROTOCOL_LABEL = "protocol_label"

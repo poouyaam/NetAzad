@@ -90,12 +90,12 @@ object SingBoxConfigBuilder {
                         put("type", "https")
                         put("server", dohHost)
                         put("path", dohPath)
+                        put("domain_resolver", "local-dns")
                         put("detour", "proxy")
                     })
                     add(buildJsonObject {
                         put("tag", "local-dns")
-                        put("type", "udp")
-                        put("server", "1.1.1.1")
+                        put("type", "local")
                     })
                 })
                 put("rules", buildJsonArray {
@@ -107,7 +107,8 @@ object SingBoxConfigBuilder {
                     }
                 })
                 put("final", "remote-dns")
-                put("strategy", "ipv4_only")
+                put("strategy", "prefer_ipv4")
+                put("independent_cache", true)
             })
             put("inbounds", buildJsonArray {
                 add(buildJsonObject {
@@ -115,6 +116,7 @@ object SingBoxConfigBuilder {
                     put("tag", "tun-in")
                     put("address", buildJsonArray {
                         add(JsonPrimitive("172.19.0.1/30"))
+                        add(JsonPrimitive("fdfe:dcba:9876::1/126"))
                     })
                     put("mtu", settings.mtu.coerceIn(1200, 9000))
                     put("auto_route", true)

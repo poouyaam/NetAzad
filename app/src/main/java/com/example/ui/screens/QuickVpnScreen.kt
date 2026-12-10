@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.EgressIpInfo
 import com.example.data.model.QuickVpnPreset
 import com.example.data.model.VpnConnectionState
@@ -128,12 +129,29 @@ fun QuickVpnScreen(
     onSelectPreset: (QuickVpnPreset) -> Unit,
     onSelectCountry: (String) -> Unit,
     onToggleQuickConnect: () -> Unit,
+    onDisconnectActive: () -> Unit = {},
     onRefreshIp: () -> Unit
 ) {
     val activePreset = settings.quickVpnPreset
-    val isConnected = connectionState is VpnConnectionState.Connected
-    val isConnecting = connectionState is VpnConnectionState.Connecting
+    val currentPresetOrigin = when (activePreset) {
+        QuickVpnPreset.SADAF -> ConnectionOrigin.SADAF
+        QuickVpnPreset.TOKSA_ROKSA -> ConnectionOrigin.TOKSA_ROKSA
+        QuickVpnPreset.VERDE -> ConnectionOrigin.VERDE
+    }
+    val activeOrigin = when (connectionState) {
+        is VpnConnectionState.Connected -> connectionState.origin
+        is VpnConnectionState.Connecting -> connectionState.origin
+        else -> null
+    }
+    val otherActiveOrigin = activeOrigin?.takeIf { it != currentPresetOrigin }
+    val scopedState: VpnConnectionState = when (connectionState) {
+        is VpnConnectionState.Connected -> if (connectionState.origin == currentPresetOrigin) connectionState else VpnConnectionState.Disconnected
+        is VpnConnectionState.Connecting -> if (connectionState.origin == currentPresetOrigin) connectionState else VpnConnectionState.Disconnected
+        is VpnConnectionState.Error -> connectionState
+        is VpnConnectionState.Disconnected -> VpnConnectionState.Disconnected
+    }
 
+    val isConnected = scopedState is VpnConnectionState.Connected
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(isConnected) {
         while (isConnected) {
@@ -148,8 +166,8 @@ fun QuickVpnScreen(
         }
     }
 
-    val elapsedSec = if (connectionState is VpnConnectionState.Connected) {
-        ((nowMs - connectionState.startedAtMs) / 1000L).coerceAtLeast(0L)
+    val elapsedSec = if (scopedState is VpnConnectionState.Connected) {
+        ((nowMs - scopedState.startedAtMs) / 1000L).coerceAtLeast(0L)
     } else 0L
 
     val screenBg = when (activePreset) {
@@ -240,12 +258,67 @@ fun QuickVpnScreen(
                 }
             }
 
+            // Active-mode isolation banner when another mode owns the VPN tunnel
+            if (otherActiveOrigin != null) {
+                item {
+                    val activeName = if (copy.isRtl) otherActiveOrigin.titleFa else otherActiveOrigin.titleEn
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = AzadAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AzadAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("other_mode_active_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${copy.otherModeActivePrefix} $activeName",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AzadAmber
+                                )
+                                Text(
+                                    text = copy.otherModeActiveHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.8f)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AzadCoral.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, AzadCoral.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onDisconnectActive)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = copy.stopActiveTunnel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AzadCoral,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Preset-Specific Interactive Experience
             item {
                 when (activePreset) {
                     QuickVpnPreset.SADAF -> SadafModeContent(
                         copy = copy,
-                        connectionState = connectionState,
+                        connectionState = scopedState,
                         elapsedSec = elapsedSec,
                         selectedProfile = selectedProfile,
                         egressIpInfo = egressIpInfo,
@@ -254,7 +327,7 @@ fun QuickVpnScreen(
                     QuickVpnPreset.TOKSA_ROKSA -> ToksaRoksaModeContent(
                         copy = copy,
                         settings = settings,
-                        connectionState = connectionState,
+                        connectionState = scopedState,
                         elapsedSec = elapsedSec,
                         egressIpInfo = egressIpInfo,
                         onSelectCountry = onSelectCountry,
@@ -263,7 +336,7 @@ fun QuickVpnScreen(
                     )
                     QuickVpnPreset.VERDE -> VerdeModeContent(
                         copy = copy,
-                        connectionState = connectionState,
+                        connectionState = scopedState,
                         elapsedSec = elapsedSec,
                         selectedProfile = selectedProfile,
                         egressIpInfo = egressIpInfo,

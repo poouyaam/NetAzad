@@ -105,13 +105,22 @@ enum class RoutingMode(val id: String, val labelFa: String, val labelEn: String)
     BYPASS_LAN_AND_IR("BYPASS_LAN_AND_IR", "دور زدن دامنه‌های داخلی (.ir)", "Bypass LAN & Local (.ir)")
 }
 
+enum class ConnectionOrigin(val titleFa: String, val titleEn: String) {
+    HOME("صفحه اصلی", "Home"),
+    SADAF("Sadaf VPN", "Sadaf VPN"),
+    TOKSA_ROKSA("Toksa / Roksa VPN", "Toksa / Roksa VPN"),
+    VERDE("Verde VPN", "Verde VPN"),
+    VPNGATE("SoftEther VPN Gate", "SoftEther VPN Gate")
+}
+
 sealed interface VpnConnectionState {
     data object Disconnected : VpnConnectionState
     data class Connecting(
         val profileId: String,
         val profileName: String,
         val engineType: TunnelEngineType,
-        val connectingPhase: String = ""
+        val connectingPhase: String = "",
+        val origin: ConnectionOrigin = ConnectionOrigin.HOME
     ) : VpnConnectionState
 
     data class Connected(
@@ -124,7 +133,8 @@ sealed interface VpnConnectionState {
         val downlinkBps: Long = 0L,
         val uplinkTotal: Long = 0L,
         val downlinkTotal: Long = 0L,
-        val activeConnections: Int = 0
+        val activeConnections: Int = 0,
+        val origin: ConnectionOrigin = ConnectionOrigin.HOME
     ) : VpnConnectionState
 
     data class Error(val message: String) : VpnConnectionState

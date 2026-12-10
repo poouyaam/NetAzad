@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
  */
 class VpnGateClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(DohDns())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

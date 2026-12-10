@@ -35,6 +35,7 @@ data class FetchedSubscriptionResult(
  */
 class SubscriptionFetcher(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(DohDns())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

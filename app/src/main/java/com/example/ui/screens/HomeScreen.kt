@@ -300,7 +300,12 @@ fun HomeScreen(
                                     } else ""
                                     Text(
                                         text = when (connectionState) {
-                                            is VpnConnectionState.Connected -> "${copy.statusConnected} • ${connectionState.protocolLabel}"
+                                            is VpnConnectionState.Connected -> {
+                                                val originBadge = if (connectionState.origin != com.example.data.model.ConnectionOrigin.HOME) {
+                                                    " • ${connectionState.origin.titleEn}"
+                                                } else ""
+                                                "${copy.statusConnected} • ${connectionState.protocolLabel}$originBadge"
+                                            }
                                             is VpnConnectionState.Connecting -> "${copy.statusConnecting} ($connectingElapsed)"
                                             is VpnConnectionState.Error -> "${copy.statusError}: ${connectionState.message}"
                                             is VpnConnectionState.Disconnected -> copy.statusDisconnected
@@ -650,7 +655,7 @@ fun HomeScreen(
                         leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     AssistChip(
-                        onClick = onQuickConnectWarp,
+                        onClick = { onSelectConnectionMethod(ConnectionMethod.AMNEZIA_WG_OBFS) },
                         label = { Text("AmneziaWG + WARP") },
                         leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
