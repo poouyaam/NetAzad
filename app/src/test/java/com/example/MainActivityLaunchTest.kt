@@ -1,0 +1,71 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class MainActivityLaunchTest {
+
+  @get:Rule
+  val composeTestRule = createAndroidComposeRule<MainActivity>()
+
+  @Test
+  fun mainActivity_launchesAndNavigatesAllTabs() {
+    composeTestRule.onNodeWithTag("connect_toggle_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("free_auto_connect_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("home_lazy_list")
+      .performScrollToNode(hasTestTag("connection_method_dropdown"))
+    composeTestRule.onNodeWithTag("connection_method_dropdown").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("home_lazy_list")
+      .performScrollToNode(hasTestTag("tunnel_selector_dropdown"))
+    composeTestRule.onNodeWithTag("tunnel_selector_dropdown").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("home_lazy_list")
+      .performScrollToNode(hasTestTag("register_warp_button"))
+    composeTestRule.onNodeWithTag("register_warp_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("nav_quick_vpn").performClick()
+    composeTestRule.onNodeWithTag("preset_sadaf").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("preset_toksa").assertIsDisplayed().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+      runCatching {
+        composeTestRule.onNodeWithTag("quick_country_dropdown").assertExists()
+        true
+      }.getOrDefault(false)
+    }
+    composeTestRule.onNodeWithTag("quick_vpn_list")
+      .performScrollToNode(hasTestTag("quick_country_dropdown"))
+    composeTestRule.onNodeWithTag("quick_country_dropdown").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("quick_vpn_list").performScrollToIndex(0)
+    composeTestRule.onNodeWithTag("preset_verde").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("quick_vpn_list")
+      .performScrollToNode(hasTestTag("quick_vpn_connect_button"))
+    composeTestRule.onNodeWithTag("quick_vpn_connect_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("nav_servers").performClick()
+    composeTestRule.onNodeWithTag("add_config_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("nav_vpngate").performClick()
+    composeTestRule.onNodeWithTag("vpngate_refresh_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("nav_tools").performClick()
+    composeTestRule.onNodeWithTag("diagnostic_run_button").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("nav_connect").performClick()
+    composeTestRule.onNodeWithTag("home_lazy_list").performScrollToIndex(0)
+    composeTestRule.onNodeWithTag("connect_toggle_button").assertIsDisplayed()
+  }
+}
