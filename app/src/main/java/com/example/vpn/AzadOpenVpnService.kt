@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -15,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import com.example.AzadNetApp
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.TunnelEngineType
 import com.example.data.model.VpnConnectionState
 import com.tim.basevpn.state.ConnectionState
@@ -47,6 +51,10 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     private var timeoutWatchdogJob: Job? = null
     private var stopJob: Job? = null
     private var tunPfd: ParcelFileDescriptor? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var lastObservedNetworkHandle: Long? = null
 
     private var mtuValue: Int = 1500
     private var requestedMtu: Int = 1420
@@ -59,6 +67,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     private val v6Routes = mutableListOf<String>()
 
     private var activeAttemptId: Long = 0L
+    private var activeOrigin: ConnectionOrigin = ConnectionOrigin.HOME
     private var activeProfileId: String = ""
     private var activeProfileName: String = "SoftEther VPN Gate"
     private var activeProtocolLabel: String = "OpenVPN / SoftEther"
@@ -76,9 +85,13 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                isServiceRunning = true
                 stopJob?.cancel()
                 stopJob = null
                 activeAttemptId = intent.getLongExtra(EXTRA_ATTEMPT_ID, 0L)
+                activeOrigin = runCatching {
+                    ConnectionOrigin.valueOf(intent.getStringExtra(EXTRA_ORIGIN) ?: ConnectionOrigin.HOME.name)
+                }.getOrDefault(ConnectionOrigin.HOME)
                 activeProfileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
                 activeProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME) ?: "SoftEther VPN Gate"
                 activeProtocolLabel = intent.getStringExtra(EXTRA_PROTOCOL_LABEL) ?: "OpenVPN / SoftEther"
@@ -86,12 +99,16 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 bypassLan = intent.getBooleanExtra(EXTRA_BYPASS_LAN, false)
                 val ovpnText = intent.getStringExtra(EXTRA_OVPN_CONFIG)
                 if (ovpnText.isNullOrBlank()) {
-                    vpnStateRepo.updateState(VpnConnectionState.Error("Empty OpenVPN configuration"), activeAttemptId)
+                    isServiceRunning = false
+                    vpnStateRepo.updateState(
+                        VpnConnectionState.Error("Empty OpenVPN configuration", origin = activeOrigin),
+                        activeAttemptId
+                    )
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 promoteToForeground("Connecting to $activeProfileName...")
-                startOpenVpn(ovpnText, activeAttemptId)
+                startOpenVpn(ovpnText, activeAttemptId, activeOrigin)
             }
             ACTION_STOP -> {
                 stopOpenVpn()
@@ -100,7 +117,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         return START_NOT_STICKY
     }
 
-    private fun startOpenVpn(rawOvpn: String, attemptId: Long) {
+    private fun startOpenVpn(rawOvpn: String, attemptId: Long, origin: ConnectionOrigin) {
         stopInternal(stopServiceAfter = false, attemptId = attemptId)
         isStopping = false
         isTunnelConnected = false
@@ -112,23 +129,29 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 profileId = activeProfileId,
                 profileName = activeProfileName,
                 engineType = TunnelEngineType.OPENVPN,
-                connectingPhase = "آماده‌سازی موتور OpenVPN3 برای $activeProfileName..."
+                connectingPhase = "آماده‌سازی موتور OpenVPN3 برای $activeProfileName...",
+                origin = origin
             ),
             attemptId
         )
-        vpnStateRepo.appendLog("Starting OpenVPN3 (SoftEther/VPN Gate) for $activeProfileName")
+        vpnStateRepo.appendLog("Starting OpenVPN3 (SoftEther/VPN Gate) [${origin.name}] for $activeProfileName")
+
+        registerNetworkHandoverMonitor()
 
         timeoutWatchdogJob?.cancel()
         timeoutWatchdogJob = serviceScope.launch {
             delay(14_000L)
             if (!isTunnelConnected && !isStopping && vpnStateRepo.isCurrentAttempt(attemptId)) {
                 vpnStateRepo.appendLog("OpenVPN3 handshake timed out after 14s for $activeProfileName")
-                vpnStateRepo.updateState(VpnConnectionState.Error("رله SoftEther پاسخ نداد (Timeout 14s)"), attemptId)
+                vpnStateRepo.updateState(
+                    VpnConnectionState.Error("رله SoftEther پاسخ نداد (Timeout 14s)", origin = origin),
+                    attemptId
+                )
                 stopInternal(stopServiceAfter = true, attemptId = attemptId)
             }
         }
 
-        val threadClient = AzadOvpnThread(this, normalized, attemptId)
+        val threadClient = AzadOvpnThread(this, normalized, attemptId, origin)
         ovpnThread = threadClient
         val t = Thread({
             runCatching {
@@ -137,7 +160,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 if (!isStopping && vpnStateRepo.isCurrentAttempt(attemptId)) {
                     vpnStateRepo.appendLog("OpenVPN3 thread error: ${err.message}")
                     vpnStateRepo.updateState(
-                        VpnConnectionState.Error(err.message ?: "OpenVPN3 handshake failed"),
+                        VpnConnectionState.Error(err.message ?: "OpenVPN3 handshake failed", origin = origin),
                         attemptId
                     )
                 }
@@ -147,7 +170,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 if (vpnStateRepo.connectionState.value !is VpnConnectionState.Error) {
                     vpnStateRepo.appendLog("OpenVPN3 stopped before handshake completed ($activeProfileName)")
                     vpnStateRepo.updateState(
-                        VpnConnectionState.Error("پیکربندی یا اتصال رله OpenVPN/SoftEther نامعتبر است"),
+                        VpnConnectionState.Error("پیکربندی یا اتصال رله OpenVPN/SoftEther نامعتبر است", origin = origin),
                         attemptId
                     )
                 }
@@ -158,8 +181,50 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         t.start()
     }
 
+    private fun registerNetworkHandoverMonitor() {
+        unregisterNetworkHandoverMonitor()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        lastObservedNetworkHandle = cm.activeNetwork?.networkHandle
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val handle = network.networkHandle
+                if (lastObservedNetworkHandle != null && lastObservedNetworkHandle != handle && !isStopping) {
+                    lastObservedNetworkHandle = handle
+                    vpnStateRepo.appendLog("Underlying network switched -> triggering OpenVPN3 seamless reconnect")
+                    runCatching { ovpnThread?.networkChange() }
+                } else {
+                    lastObservedNetworkHandle = handle
+                }
+            }
+        }
+        networkCallback = cb
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    private fun unregisterNetworkHandoverMonitor() {
+        networkCallback?.let { cb ->
+            val cm = getSystemService(ConnectivityManager::class.java)
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        lastObservedNetworkHandle = null
+    }
+
     private fun normalizeOvpnForVpnGate(raw: String): String {
-        val blockedPrefixes = listOf("script-security", "up ", "down ", "route-up", "plugin ", "persist-key", "persist-tun")
+        val blockedPrefixes = listOf(
+            "script-security",
+            "up ",
+            "down ",
+            "route-up",
+            "plugin ",
+            "persist-key",
+            "persist-tun",
+            "block-outside-dns"
+        )
         val lines = raw.lines()
             .map { it.trim() }
             .filter { line ->
@@ -210,6 +275,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
 
     private fun stopInternal(stopServiceAfter: Boolean, attemptId: Long = activeAttemptId) {
         isTunnelConnected = false
+        unregisterNetworkHandoverMonitor()
         timeoutWatchdogJob?.cancel()
         timeoutWatchdogJob = null
         statsJob?.cancel()
@@ -221,6 +287,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         tunPfd = null
 
         if (stopServiceAfter) {
+            isServiceRunning = false
             if (vpnStateRepo.isCurrentAttempt(attemptId) && vpnStateRepo.connectionState.value !is VpnConnectionState.Error) {
                 vpnStateRepo.updateState(VpnConnectionState.Disconnected, attemptId)
             }
@@ -243,6 +310,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         isStopping = true
         stopInternal(stopServiceAfter = false)
         serviceScope.cancel()
@@ -303,6 +371,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
             builder.addAddress("10.8.0.2", 24)
         }
 
+        val hasV6Config = !localIpv6.isNullOrBlank() || v6Routes.isNotEmpty()
         localIpv6?.takeIf { it.contains("/") }?.let { v6 ->
             val parts = v6.split("/")
             val addr = parts.getOrNull(0)
@@ -333,21 +402,36 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
             }
         }
 
-        v6Routes.forEach { net ->
-            val parts = net.split("/")
-            val addr = parts.getOrNull(0)
-            val prefix = parts.getOrNull(1)?.toIntOrNull()
-            if (!addr.isNullOrBlank() && prefix != null) {
-                runCatching { builder.addRoute(addr, prefix) }
+        if (hasV6Config) {
+            v6Routes.forEach { net ->
+                val parts = net.split("/")
+                val addr = parts.getOrNull(0)
+                val prefix = parts.getOrNull(1)?.toIntOrNull()
+                if (!addr.isNullOrBlank() && prefix != null) {
+                    runCatching { builder.addRoute(addr, prefix) }
+                }
+            }
+        } else {
+            // Blackhole IPv6 inside TUN so cellular carrier IPv6 cannot leak traffic past an IPv4 OpenVPN tunnel
+            runCatching {
+                builder.addAddress("fdfe:dcba:9876::2", 64)
+                builder.addRoute("::", 0)
             }
         }
 
-        if (dnsServers.isEmpty()) {
+        val validPublicOrTunnelDns = dnsServers.filter { dns ->
+            !dns.startsWith("127.") && !dns.startsWith("10.10.34.")
+        }
+        val hasPublicDns = validPublicOrTunnelDns.any { !isPrivateIpLiteral(it) }
+        if (validPublicOrTunnelDns.isEmpty()) {
             builder.addDnsServer("1.1.1.1")
-            builder.addDnsServer("8.8.8.8")
+            builder.addDnsServer("1.0.0.1")
         } else {
-            dnsServers.forEach { dns ->
+            validPublicOrTunnelDns.forEach { dns ->
                 runCatching { builder.addDnsServer(dns) }
+            }
+            if (!hasPublicDns) {
+                runCatching { builder.addDnsServer("1.1.1.1") }
             }
         }
 
@@ -358,6 +442,13 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         val pfd = builder.establish() ?: throw IllegalStateException("Failed to establish OpenVPN3 TUN")
         tunPfd = pfd
         return pfd
+    }
+
+    private fun isPrivateIpLiteral(ip: String): Boolean {
+        return ip.startsWith("10.") ||
+            ip.startsWith("192.168.") ||
+            ip.startsWith("127.") ||
+            (ip.startsWith("172.") && (ip.split(".").getOrNull(1)?.toIntOrNull() ?: 0) in 16..31)
     }
 
     override fun setLocalIP(cidrip: CIDRIP?) {
@@ -383,13 +474,17 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     override fun openvpnStopped() {
         val attemptId = activeAttemptId
         if (!isStopping && !isTunnelConnected && vpnStateRepo.isCurrentAttempt(attemptId) && vpnStateRepo.connectionState.value is VpnConnectionState.Connecting) {
-            vpnStateRepo.updateState(VpnConnectionState.Error("اتصال به سرور SoftEther VPN Gate برقرار نشد"), attemptId)
+            vpnStateRepo.updateState(
+                VpnConnectionState.Error("اتصال به سرور SoftEther VPN Gate برقرار نشد", origin = activeOrigin),
+                attemptId
+            )
         }
         stopInternal(stopServiceAfter = true, attemptId = attemptId)
     }
 
     override fun updateStateThread(state: ConnectionState) {
         val attemptId = activeAttemptId
+        val origin = activeOrigin
         if (!vpnStateRepo.isCurrentAttempt(attemptId)) return
         when (state) {
             ConnectionState.CONNECTED -> {
@@ -398,19 +493,20 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                     timeoutWatchdogJob = null
                     isTunnelConnected = true
                     startedAtMs = System.currentTimeMillis()
-                    vpnStateRepo.appendLog("OpenVPN3 tunnel CONNECTED: $activeProfileName")
+                    vpnStateRepo.appendLog("OpenVPN3 tunnel CONNECTED [${origin.name}]: $activeProfileName")
                     vpnStateRepo.updateState(
                         VpnConnectionState.Connected(
                             profileId = activeProfileId,
                             profileName = activeProfileName,
                             protocolLabel = activeProtocolLabel,
                             engineType = TunnelEngineType.OPENVPN,
-                            startedAtMs = startedAtMs
+                            startedAtMs = startedAtMs,
+                            origin = origin
                         ),
                         attemptId
                     )
                     promoteToForeground("Connected: $activeProfileName (SoftEther)")
-                    startStatsPoller(attemptId)
+                    startStatsPoller(attemptId, origin)
                 }
             }
             ConnectionState.DISCONNECTED -> {
@@ -423,7 +519,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         }
     }
 
-    private fun startStatsPoller(attemptId: Long) {
+    private fun startStatsPoller(attemptId: Long, origin: ConnectionOrigin) {
         statsJob?.cancel()
         statsJob = serviceScope.launch {
             var prevRx = 0L
@@ -451,7 +547,8 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                                 downlinkBps = downBps,
                                 uplinkTotal = tx,
                                 downlinkTotal = rx,
-                                activeConnections = 1
+                                activeConnections = 1,
+                                origin = origin
                             ),
                             attemptId
                         )
@@ -464,7 +561,8 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     private inner class AzadOvpnThread(
         service: IOpenVPNService,
         config: String,
-        private val attemptId: Long
+        private val attemptId: Long,
+        private val origin: ConnectionOrigin
     ) : OpenVPNThreadv3(service, config) {
 
         override fun log(arg0: ClientAPI_LogInfo?) {
@@ -497,7 +595,8 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                                 profileId = activeProfileId,
                                 profileName = activeProfileName,
                                 engineType = TunnelEngineType.OPENVPN,
-                                connectingPhase = phaseText
+                                connectingPhase = phaseText,
+                                origin = origin
                             ),
                             attemptId
                         )
@@ -516,7 +615,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
 
                 if (arg0.fatal || (arg0.error && name != "AUTH_FAILED")) {
                     val msg = info.ifBlank { name.ifBlank { "OpenVPN3 connection error" } }
-                    vpnStateRepo.updateState(VpnConnectionState.Error(msg), attemptId)
+                    vpnStateRepo.updateState(VpnConnectionState.Error(msg, origin = origin), attemptId)
                 }
             }
             super.event(arg0)
@@ -564,9 +663,13 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     }
 
     companion object {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            internal set
         const val ACTION_START = "com.example.vpn.ACTION_START_OPENVPN"
         const val ACTION_STOP = "com.example.vpn.ACTION_STOP_OPENVPN"
         const val EXTRA_ATTEMPT_ID = "attempt_id"
+        const val EXTRA_ORIGIN = "origin"
         const val EXTRA_PROFILE_ID = "profile_id"
         const val EXTRA_PROFILE_NAME = "profile_name"
         const val EXTRA_PROTOCOL_LABEL = "protocol_label"

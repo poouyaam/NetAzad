@@ -154,4 +154,59 @@ class ExampleRobolectricTest {
     assertTrue(stripped.contains("PrivateKey = AAA="))
     assertTrue(stripped.contains("Endpoint = 188.114.96.1:854"))
   }
+
+  @Test
+  fun `singbox builder emits httpupgrade transport ipv6 blackhole tun and prefer_ipv4 dns`() {
+    val vlessUri = "vless://b831381d-6324-4d53-ad4f-8cda98b30811@cdn.example.com:443?type=httpupgrade&security=tls&host=edge.example.com&path=/upgrade&sni=edge.example.com#HttpUpgradeTest"
+    val parsed = UniversalConfigParser.parseBatch(vlessUri)
+    assertEquals(1, parsed.size)
+    val outboundJson = parsed.first().singBoxOutboundJson!!
+    assertTrue(outboundJson.contains("\"type\": \"httpupgrade\""))
+    assertTrue(outboundJson.contains("\"host\": \"edge.example.com\""))
+    assertTrue(outboundJson.contains("\"path\": \"/upgrade\""))
+
+    val fullConfig = SingBoxConfigBuilder.buildFullSingBoxConfig(outboundJson, UserSettings())
+    assertTrue(fullConfig.contains("\"strategy\": \"prefer_ipv4\""))
+    assertTrue(fullConfig.contains("\"independent_cache\": true"))
+    assertTrue(fullConfig.contains("fdfe:dcba:9876::1/126"))
+  }
+
+  @Test
+  fun `parse multiline clash yaml proxies including reality and ws opts`() {
+    val clashYaml = """
+      proxies:
+        - name: DE-Reality
+          type: vless
+          server: 198.51.100.10
+          port: 443
+          uuid: 11111111-2222-3333-4444-555555555555
+          tls: true
+          flow: xtls-rprx-vision
+          servername: www.microsoft.com
+          client-fingerprint: chrome
+          public-key: pubkey123
+          short-id: ab12
+        - name: NL-Hy2
+          type: hy2
+          server: 203.0.113.5
+          port: 8443
+          password: secret-pass
+          sni: edge.nl.example
+      proxy-groups:
+        - name: Proxy
+    """.trimIndent()
+
+    val parsed = UniversalConfigParser.parseBatch(clashYaml)
+    assertEquals(2, parsed.size)
+    val vless = parsed[0]
+    assertEquals("DE-Reality", vless.name)
+    assertEquals(VpnProtocol.VLESS, vless.protocolEnum())
+    assertTrue(vless.singBoxOutboundJson!!.contains("\"public_key\": \"pubkey123\""))
+    assertTrue(vless.singBoxOutboundJson.contains("\"short_id\": \"ab12\""))
+
+    val hy2 = parsed[1]
+    assertEquals("NL-Hy2", hy2.name)
+    assertEquals(VpnProtocol.HYSTERIA2, hy2.protocolEnum())
+    assertEquals(8443, hy2.serverPort)
+  }
 }

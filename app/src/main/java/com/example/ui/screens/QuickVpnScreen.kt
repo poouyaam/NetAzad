@@ -147,7 +147,7 @@ fun QuickVpnScreen(
     val scopedState: VpnConnectionState = when (connectionState) {
         is VpnConnectionState.Connected -> if (connectionState.origin == currentPresetOrigin) connectionState else VpnConnectionState.Disconnected
         is VpnConnectionState.Connecting -> if (connectionState.origin == currentPresetOrigin) connectionState else VpnConnectionState.Disconnected
-        is VpnConnectionState.Error -> connectionState
+        is VpnConnectionState.Error -> if (connectionState.origin == null || connectionState.origin == currentPresetOrigin) connectionState else VpnConnectionState.Disconnected
         is VpnConnectionState.Disconnected -> VpnConnectionState.Disconnected
     }
 

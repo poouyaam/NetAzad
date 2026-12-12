@@ -441,6 +441,13 @@ object SingBoxConfigBuilder {
                     if (!wsPath.isNullOrBlank()) put("path", wsPath)
                 })
             }
+            "httpupgrade" -> {
+                builder.put("transport", buildJsonObject {
+                    put("type", "httpupgrade")
+                    if (!wsHost.isNullOrBlank()) put("host", wsHost)
+                    if (!wsPath.isNullOrBlank()) put("path", wsPath)
+                })
+            }
         }
     }
 }

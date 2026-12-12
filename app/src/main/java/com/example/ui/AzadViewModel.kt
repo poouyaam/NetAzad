@@ -11,6 +11,7 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.ConnectionMethod
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.DiagnosticResult
 import com.example.data.model.EgressIpInfo
 import com.example.data.model.QuickVpnPreset
@@ -123,18 +124,10 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     fun selectProfileFromDropdown(profileId: String) {
         viewModelScope.launch {
             prefs.setSelectedProfileId(profileId)
-            val chosen = profiles.value.firstOrNull { it.id == profileId }
-                ?: dao.getAllProfilesSnapshot().firstOrNull { it.id == profileId }
-                ?: return@launch
-
-            val active = connectionState.value
-            if (active is VpnConnectionState.Connected || active is VpnConnectionState.Connecting) {
-                connectProfile(chosen)
-            }
         }
     }
 
-    fun setConnectionMethod(method: ConnectionMethod, reconnectIfActive: Boolean = true) {
+    fun setConnectionMethod(method: ConnectionMethod, reconnectIfActive: Boolean = false) {
         viewModelScope.launch {
             prefs.setConnectionMethod(method)
             when (method) {
@@ -179,10 +172,11 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         connectJob = viewModelScope.launch {
             try {
                 when (method) {
-                    ConnectionMethod.AUTO_FAILOVER -> runAutoFailoverConnect()
-                    ConnectionMethod.AMNEZIA_WG_OBFS -> runAmneziaWarpConnect()
-                    ConnectionMethod.SINGBOX_TLS_FRAGMENT, ConnectionMethod.SINGBOX_STANDARD -> runSingBoxConnect(method)
-                    ConnectionMethod.SOFTETHER_OPENVPN -> runSoftEtherVpnGateConnect()
+                    ConnectionMethod.AUTO_FAILOVER -> runAutoFailoverConnect(ConnectionOrigin.HOME)
+                    ConnectionMethod.AMNEZIA_WG_OBFS -> runAmneziaWarpConnect(ConnectionOrigin.HOME)
+                    ConnectionMethod.SINGBOX_TLS_FRAGMENT, ConnectionMethod.SINGBOX_STANDARD ->
+                        runSingBoxConnect(method, ConnectionOrigin.HOME)
+                    ConnectionMethod.SOFTETHER_OPENVPN -> runSoftEtherVpnGateConnect(ConnectionOrigin.HOME)
                 }
             } catch (_: CancellationException) {
                 // Cancelled intentionally by user
@@ -197,7 +191,7 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         connectJob = viewModelScope.launch {
             try {
                 prefs.setSelectedProfileId(profile.id)
-                vpnRepo.connect(profile, settings.value)
+                vpnRepo.connect(profile, settings.value, origin = ConnectionOrigin.HOME)
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
                 _statusBanner.value = t.message
@@ -214,7 +208,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.setSelectedProfileId(entity.id)
                 prefs.setConnectionMethod(ConnectionMethod.SOFTETHER_OPENVPN)
                 vpnRepo.appendLog("Direct VPN Gate tap-to-connect -> ${node.countryLong} (${node.ip}:${node.remotePort ?: 443})")
-                vpnRepo.connect(entity, settings.value, ConnectionMethod.SOFTETHER_OPENVPN)
+                vpnRepo.connect(
+                    profile = entity,
+                    settings = settings.value,
+                    methodOverride = ConnectionMethod.SOFTETHER_OPENVPN,
+                    origin = ConnectionOrigin.VPNGATE
+                )
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
                 _statusBanner.value = t.message ?: "Failed to connect to VPN Gate relay"
@@ -222,7 +221,7 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setQuickVpnPreset(preset: QuickVpnPreset, reconnectIfActive: Boolean = true) {
+    fun setQuickVpnPreset(preset: QuickVpnPreset, reconnectIfActive: Boolean = false) {
         viewModelScope.launch {
             prefs.setQuickVpnPreset(preset)
             val active = connectionState.value
@@ -232,7 +231,7 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setQuickVpnCountry(countryCode: String, reconnectIfActive: Boolean = true) {
+    fun setQuickVpnCountry(countryCode: String, reconnectIfActive: Boolean = false) {
         viewModelScope.launch {
             prefs.setQuickVpnCountry(countryCode)
             val active = connectionState.value
@@ -243,12 +242,22 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleQuickVpnConnection() {
-        val current = connectionState.value
-        if (current is VpnConnectionState.Connected || current is VpnConnectionState.Connecting) {
+        val preset = settings.value.quickVpnPreset
+        val targetOrigin = when (preset) {
+            QuickVpnPreset.SADAF -> ConnectionOrigin.SADAF
+            QuickVpnPreset.TOKSA_ROKSA -> ConnectionOrigin.TOKSA_ROKSA
+            QuickVpnPreset.VERDE -> ConnectionOrigin.VERDE
+        }
+        val activeOrigin = when (val current = connectionState.value) {
+            is VpnConnectionState.Connected -> current.origin
+            is VpnConnectionState.Connecting -> current.origin
+            else -> null
+        }
+        if (activeOrigin == targetOrigin) {
             disconnect()
             return
         }
-        connectQuickVpn(settings.value.quickVpnPreset, settings.value.quickVpnCountry)
+        connectQuickVpn(preset, settings.value.quickVpnCountry)
     }
 
     fun connectQuickVpn(
@@ -263,12 +272,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                         // Sadaf VPN: seamless one-tap VpnService across Wi-Fi & mobile networks
                         vpnRepo.appendLog("Quick VPN [Sadaf Mode]: Starting seamless one-tap multi-network tunnel...")
                         prefs.setConnectionMethod(ConnectionMethod.AUTO_FAILOVER)
-                        runAutoFailoverConnect()
+                        runAutoFailoverConnect(ConnectionOrigin.SADAF)
                     }
                     QuickVpnPreset.TOKSA_ROKSA -> {
                         // Toksa / Roksa VPN: dedicated country server + live IP verification
                         vpnRepo.appendLog("Quick VPN [Toksa/Roksa Mode]: Connecting dedicated country server ($countryCode)...")
-                        runCountryTargetedConnect(countryCode)
+                        runCountryTargetedConnect(countryCode, ConnectionOrigin.TOKSA_ROKSA)
                     }
                     QuickVpnPreset.VERDE -> {
                         // Verde VPN: global leak-safe encrypted tunnel + encrypted DoH with multi-relay failover
@@ -288,7 +297,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                                     profileId = "quick_verde_probe",
                                     profileName = "Verde Global Tunnel",
                                     engineType = TunnelEngineType.SING_BOX,
-                                    connectingPhase = "تست پورت و انتخاب سریع‌ترین تونل رمزنگاری شده..."
+                                    connectingPhase = "تست پورت و انتخاب سریع‌ترین تونل رمزنگاری شده...",
+                                    origin = ConnectionOrigin.VERDE
                                 )
                             )
                             val reachableSb = probeSingBoxProfiles(singBoxProfiles, settings.value.selectedProfileId)
@@ -303,13 +313,14 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                             candidates.add(vg to ConnectionMethod.SOFTETHER_OPENVPN)
                         }
 
-                        if (!executeCandidateChain(candidates, verdeSettings, "Verde")) {
+                        if (!executeCandidateChain(candidates, verdeSettings, "Verde", ConnectionOrigin.VERDE)) {
+                            vpnRepo.disconnect()
                             val failMsg = if (settings.value.language == "en") {
                                 "Verde tunnel handshake failed across all candidates."
                             } else {
                                 "هندشیک تونل Verde در همه مسیرها ناموفق بود."
                             }
-                            vpnRepo.updateState(VpnConnectionState.Error(failMsg))
+                            vpnRepo.updateState(VpnConnectionState.Error(failMsg, origin = ConnectionOrigin.VERDE))
                             _statusBanner.value = failMsg
                         }
                     }
@@ -321,9 +332,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun runCountryTargetedConnect(countryCode: String) {
+    private suspend fun runCountryTargetedConnect(
+        countryCode: String,
+        origin: ConnectionOrigin = ConnectionOrigin.TOKSA_ROKSA
+    ) {
         if (countryCode.equals("CF", ignoreCase = true)) {
-            runAmneziaWarpConnect()
+            runAmneziaWarpConnect(origin)
             return
         }
 
@@ -339,7 +353,7 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                     settings.value.selectedProfileId
                 ) + savedMatches.filter { it.protocolEnum().engineType == TunnelEngineType.AMNEZIA_WG }
                 val candidates = probedMatches.take(2).map { it to ConnectionMethod.AUTO_FAILOVER }
-                if (executeCandidateChain(candidates, settings.value, "Country($countryCode)")) {
+                if (executeCandidateChain(candidates, settings.value, "Country($countryCode)", origin)) {
                     return
                 }
             }
@@ -350,7 +364,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 profileId = "quick_country_$countryCode",
                 profileName = if (countryCode == "AUTO") "Toksa Auto Server" else "Server$countryCode",
                 engineType = TunnelEngineType.OPENVPN,
-                connectingPhase = "یافتن رله واقعی برای کشور $countryCode و تست پورت..."
+                connectingPhase = "یافتن رله واقعی برای کشور $countryCode و تست پورت...",
+                origin = origin
             )
         )
 
@@ -393,14 +408,14 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 dao.upsertProfile(entity)
                 entity to ConnectionMethod.SOFTETHER_OPENVPN
             }
-            if (executeCandidateChain(relayCandidates, settings.value, "Toksa/$countryCode")) {
+            if (executeCandidateChain(relayCandidates, settings.value, "Toksa/$countryCode", origin)) {
                 prefs.setConnectionMethod(ConnectionMethod.SOFTETHER_OPENVPN)
                 return
             }
         }
 
         // Fallback to Auto Failover (WARP / saved servers) if country relays fail handshake or VPN Gate API is blocked
-        runAutoFailoverConnect()
+        runAutoFailoverConnect(origin)
     }
 
     fun disconnect() {
@@ -420,7 +435,7 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         connectWithMethod(ConnectionMethod.AMNEZIA_WG_OBFS)
     }
 
-    private suspend fun runAmneziaWarpConnect() {
+    private suspend fun runAmneziaWarpConnect(origin: ConnectionOrigin = ConnectionOrigin.HOME) {
         val all = dao.getAllProfilesSnapshot()
         val candidates = mutableListOf<Pair<VpnProfileEntity, ConnectionMethod>>()
 
@@ -439,7 +454,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 profileId = "warp_scan",
                 profileName = "Cloudflare WARP + AWG",
                 engineType = TunnelEngineType.AMNEZIA_WG,
-                connectingPhase = "اسکن IP تمیز و انتخاب بهترین پورت Cloudflare WARP..."
+                connectingPhase = "اسکن IP تمیز و انتخاب بهترین پورت Cloudflare WARP...",
+                origin = origin
             )
         )
 
@@ -448,12 +464,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
 
         if (candidates.isEmpty()) {
             val errMsg = "ثبت کلید Cloudflare WARP ناموفق بود. اتصال اینترنت را بررسی کنید."
-            vpnRepo.updateState(VpnConnectionState.Error(errMsg))
+            vpnRepo.updateState(VpnConnectionState.Error(errMsg, origin = origin))
             _statusBanner.value = errMsg
             return
         }
 
-        if (executeCandidateChain(candidates, settings.value, "WARP/AWG")) {
+        if (executeCandidateChain(candidates, settings.value, "WARP/AWG", origin)) {
             return
         }
 
@@ -463,11 +479,14 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "هندشیک AmneziaWG/WARP روی همه اندپوینت‌های اسکن‌شده ناموفق بود."
         }
-        vpnRepo.updateState(VpnConnectionState.Error(failMsg))
+        vpnRepo.updateState(VpnConnectionState.Error(failMsg, origin = origin))
         _statusBanner.value = failMsg
     }
 
-    private suspend fun runSingBoxConnect(method: ConnectionMethod) {
+    private suspend fun runSingBoxConnect(
+        method: ConnectionMethod,
+        origin: ConnectionOrigin = ConnectionOrigin.HOME
+    ) {
         val all = dao.getAllProfilesSnapshot()
         val singBoxProfiles = all.filter { it.protocolEnum().engineType == TunnelEngineType.SING_BOX }
         if (singBoxProfiles.isEmpty()) {
@@ -481,19 +500,19 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
 
         val ordered = probeSingBoxProfiles(singBoxProfiles, settings.value.selectedProfileId).take(4)
         val candidates = ordered.map { it to method }
-        if (!executeCandidateChain(candidates, settings.value, "Sing-Box")) {
+        if (!executeCandidateChain(candidates, settings.value, "Sing-Box", origin)) {
             vpnRepo.disconnect()
             val failMsg = if (settings.value.language == "en") {
                 "Sing-Box handshake failed across available servers."
             } else {
                 "هندشیک Sing-Box در سرورهای موجود ناموفق بود."
             }
-            vpnRepo.updateState(VpnConnectionState.Error(failMsg))
+            vpnRepo.updateState(VpnConnectionState.Error(failMsg, origin = origin))
             _statusBanner.value = failMsg
         }
     }
 
-    private suspend fun runSoftEtherVpnGateConnect() {
+    private suspend fun runSoftEtherVpnGateConnect(origin: ConnectionOrigin = ConnectionOrigin.HOME) {
         val all = dao.getAllProfilesSnapshot()
         val candidates = mutableListOf<Pair<VpnProfileEntity, ConnectionMethod>>()
         val selectedOpenVpn = all.firstOrNull {
@@ -508,7 +527,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 profileId = "vpngate_fetch",
                 profileName = "SoftEther VPN Gate",
                 engineType = TunnelEngineType.OPENVPN,
-                connectingPhase = "دریافت لیست زنده سرورهای SoftEther و تست پورت..."
+                connectingPhase = "دریافت لیست زنده سرورهای SoftEther و تست پورت...",
+                origin = origin
             )
         )
 
@@ -527,12 +547,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
 
         if (candidates.isEmpty()) {
             val errMsg = "سرور فعالی از SoftEther VPN Gate دریافت نشد."
-            vpnRepo.updateState(VpnConnectionState.Error(errMsg))
+            vpnRepo.updateState(VpnConnectionState.Error(errMsg, origin = origin))
             _statusBanner.value = errMsg
             return
         }
 
-        if (executeCandidateChain(candidates, settings.value, "SoftEther")) {
+        if (executeCandidateChain(candidates, settings.value, "SoftEther", origin)) {
             return
         }
 
@@ -542,11 +562,11 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "هندشیک SoftEther روی برترین رله‌ها ناموفق بود. لیست VPN Gate را بروزرسانی کنید."
         }
-        vpnRepo.updateState(VpnConnectionState.Error(failMsg))
+        vpnRepo.updateState(VpnConnectionState.Error(failMsg, origin = origin))
         _statusBanner.value = failMsg
     }
 
-    private suspend fun runAutoFailoverConnect() {
+    private suspend fun runAutoFailoverConnect(origin: ConnectionOrigin = ConnectionOrigin.HOME) {
         val all = dao.getAllProfilesSnapshot()
         val candidates = mutableListOf<Pair<VpnProfileEntity, ConnectionMethod>>()
 
@@ -555,7 +575,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                 profileId = "auto_failover",
                 profileName = "Auto Multi-Tunnel",
                 engineType = TunnelEngineType.AMNEZIA_WG,
-                connectingPhase = "بررسی سرورهای ذخیره شده و اسکن تونل‌های رایگان..."
+                connectingPhase = "بررسی سرورهای ذخیره شده و اسکن تونل‌های رایگان...",
+                origin = origin
             )
         )
 
@@ -595,12 +616,12 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "هیچ سرور در دسترسی یافت نشد. لیست VPN Gate را بروزرسانی یا کانفیگ وارد کنید."
             }
-            vpnRepo.updateState(VpnConnectionState.Error(msg))
+            vpnRepo.updateState(VpnConnectionState.Error(msg, origin = origin))
             _statusBanner.value = msg
             return
         }
 
-        if (executeCandidateChain(candidates, settings.value, "Auto Failover")) {
+        if (executeCandidateChain(candidates, settings.value, "Auto Failover", origin)) {
             return
         }
 
@@ -610,19 +631,20 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "هندشیک همه تونل‌های منتخب ناموفق بود. از بخش VPN Gate سرور دیگری انتخاب کنید."
         }
-        vpnRepo.updateState(VpnConnectionState.Error(failMsg))
+        vpnRepo.updateState(VpnConnectionState.Error(failMsg, origin = origin))
         _statusBanner.value = failMsg
     }
 
     private suspend fun executeCandidateChain(
         candidates: List<Pair<VpnProfileEntity, ConnectionMethod>>,
         effectiveSettings: UserSettings,
-        label: String
+        label: String,
+        origin: ConnectionOrigin = ConnectionOrigin.HOME
     ): Boolean {
         for ((idx, pair) in candidates.withIndex()) {
             val (candidate, method) = pair
             vpnRepo.appendLog("$label [${idx + 1}/${candidates.size}]: Trying ${candidate.name} (${candidate.serverAddress}:${candidate.serverPort})")
-            val attemptId = vpnRepo.connect(candidate, effectiveSettings, method)
+            val attemptId = vpnRepo.connect(candidate, effectiveSettings, method, origin)
             val timeoutMs = if (candidate.protocolEnum().engineType == TunnelEngineType.AMNEZIA_WG) 11_000L else 15_000L
             val outcome = vpnRepo.awaitHandshakeOutcome(
                 expectedProfileId = candidate.id,

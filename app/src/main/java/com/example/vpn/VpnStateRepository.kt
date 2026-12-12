@@ -8,16 +8,20 @@ import com.example.core.parser.SingBoxConfigBuilder
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.ConnectionMethod
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.TunnelEngineType
 import com.example.data.model.VpnConnectionState
 import com.example.data.model.VpnProtocol
 import io.nekohasekai.libbox.Libbox
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.ServerSocket
 import java.text.SimpleDateFormat
@@ -38,6 +42,7 @@ class VpnStateRepository(private val appContext: Context) {
         internal set
 
     private val attemptCounter = AtomicLong(0L)
+    private val connectMutex = Mutex()
 
     @Volatile
     var activeAttemptId: Long = 0L
@@ -73,8 +78,9 @@ class VpnStateRepository(private val appContext: Context) {
     suspend fun connect(
         profile: VpnProfileEntity,
         settings: UserSettings,
-        methodOverride: ConnectionMethod? = null
-    ): Long {
+        methodOverride: ConnectionMethod? = null,
+        origin: ConnectionOrigin = ConnectionOrigin.HOME
+    ): Long = connectMutex.withLock {
         val newAttemptId = attemptCounter.incrementAndGet()
         activeAttemptId = newAttemptId
 
@@ -89,7 +95,8 @@ class VpnStateRepository(private val appContext: Context) {
             profileId = profile.id,
             profileName = profile.name,
             engineType = engine,
-            connectingPhase = "آماده‌سازی موتور ${engine.name} برای ${profile.name}..."
+            connectingPhase = "آماده‌سازی موتور ${engine.name} برای ${profile.name}...",
+            origin = origin
         )
 
         when (engine) {
@@ -99,8 +106,8 @@ class VpnStateRepository(private val appContext: Context) {
                     method == ConnectionMethod.AMNEZIA_WG_OBFS -> AmneziaCodec.applyAmneziaObfuscation(baseConf)
                     else -> baseConf
                 }
-                appendLog("Starting AmneziaWG engine for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
-                amneziaManager.startTunnel(profile, finalConf, newAttemptId)
+                appendLog("Starting AmneziaWG [${origin.name}] for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
+                amneziaManager.startTunnel(profile, finalConf, newAttemptId, origin)
             }
             TunnelEngineType.OPENVPN -> {
                 val ovpnConf = profile.rawUriOrConfig
@@ -109,10 +116,11 @@ class VpnStateRepository(private val appContext: Context) {
                     _connectionState.value = VpnConnectionState.Error(err)
                     throw IllegalStateException(err)
                 }
-                appendLog("Starting OpenVPN3 (SoftEther) for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
+                appendLog("Starting OpenVPN3 (SoftEther) [${origin.name}] for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
                 val intent = Intent(appContext, AzadOpenVpnService::class.java).apply {
                     action = AzadOpenVpnService.ACTION_START
                     putExtra(AzadOpenVpnService.EXTRA_ATTEMPT_ID, newAttemptId)
+                    putExtra(AzadOpenVpnService.EXTRA_ORIGIN, origin.name)
                     putExtra(AzadOpenVpnService.EXTRA_PROFILE_ID, profile.id)
                     putExtra(AzadOpenVpnService.EXTRA_PROFILE_NAME, profile.name)
                     putExtra(AzadOpenVpnService.EXTRA_PROTOCOL_LABEL, proto.displayName)
@@ -138,10 +146,11 @@ class VpnStateRepository(private val appContext: Context) {
                     forDirectSingBoxProfile = (proto == VpnProtocol.SING_BOX_JSON),
                     localMixedPort = mixedPort
                 )
-                appendLog("Starting Sing-Box (${method.name}) for ${profile.name} (${proto.displayName}, probePort=$mixedPort)")
+                appendLog("Starting Sing-Box (${method.name}) [${origin.name}] for ${profile.name} (${proto.displayName}, probePort=$mixedPort)")
                 val intent = Intent(appContext, AzadBoxVpnService::class.java).apply {
                     action = AzadBoxVpnService.ACTION_START
                     putExtra(AzadBoxVpnService.EXTRA_ATTEMPT_ID, newAttemptId)
+                    putExtra(AzadBoxVpnService.EXTRA_ORIGIN, origin.name)
                     putExtra(AzadBoxVpnService.EXTRA_PROFILE_ID, profile.id)
                     putExtra(AzadBoxVpnService.EXTRA_PROFILE_NAME, profile.name)
                     putExtra(AzadBoxVpnService.EXTRA_PROTOCOL_LABEL, proto.displayName)
@@ -151,7 +160,7 @@ class VpnStateRepository(private val appContext: Context) {
                 ContextCompat.startForegroundService(appContext, intent)
             }
         }
-        return newAttemptId
+        newAttemptId
     }
 
     /**
@@ -187,7 +196,7 @@ class VpnStateRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun disconnect() {
+    suspend fun disconnect() = connectMutex.withLock {
         appendLog("Disconnecting active VPN tunnel...")
         stopActiveEngines(invalidateAttempt = true)
         _connectionState.value = VpnConnectionState.Disconnected
@@ -203,7 +212,7 @@ class VpnStateRepository(private val appContext: Context) {
         activeMixedPort = null
 
         runCatching { amneziaManager.stopTunnel() }
-        if (prevEngine == TunnelEngineType.SING_BOX || prevEngine == null) {
+        if (prevEngine == TunnelEngineType.SING_BOX || AzadBoxVpnService.isServiceRunning || prevEngine == null) {
             runCatching {
                 val stopBox = Intent(appContext, AzadBoxVpnService::class.java).apply {
                     action = AzadBoxVpnService.ACTION_STOP
@@ -211,13 +220,20 @@ class VpnStateRepository(private val appContext: Context) {
                 appContext.startService(stopBox)
             }
         }
-        if (prevEngine == TunnelEngineType.OPENVPN || prevEngine == null) {
+        if (prevEngine == TunnelEngineType.OPENVPN || AzadOpenVpnService.isServiceRunning || prevEngine == null) {
             runCatching {
                 val stopOvpn = Intent(appContext, AzadOpenVpnService::class.java).apply {
                     action = AzadOpenVpnService.ACTION_STOP
                 }
                 appContext.startService(stopOvpn)
             }
+        }
+
+        // Wait briefly for previous VpnService to close its TUN descriptor before establishing a new tunnel
+        var waitCycles = 0
+        while ((AzadBoxVpnService.isServiceRunning || AzadOpenVpnService.isServiceRunning) && waitCycles < 24) {
+            delay(50L)
+            waitCycles++
         }
     }
 

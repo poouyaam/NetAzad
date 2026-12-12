@@ -2,6 +2,7 @@ package com.example.vpn
 
 import android.content.Context
 import com.example.data.local.VpnProfileEntity
+import com.example.data.model.ConnectionOrigin
 import com.example.data.model.TunnelEngineType
 import com.example.data.model.VpnConnectionState
 import kotlinx.coroutines.CancellationException
@@ -12,6 +13,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -38,6 +41,7 @@ class AmneziaTunnelManager(
     private val appContext = context.applicationContext
     private val backend: GoBackend by lazy { GoBackend(appContext, NoopTunnelActionHandler()) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunnelMutex = Mutex()
 
     private val probeHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
@@ -50,30 +54,23 @@ class AmneziaTunnelManager(
     private var activeTunnel: Tunnel? = null
     private var activeConfig: Config? = null
 
-    fun startTunnel(profile: VpnProfileEntity, confText: String, attemptId: Long = vpnStateRepo.activeAttemptId) {
+    fun startTunnel(
+        profile: VpnProfileEntity,
+        confText: String,
+        attemptId: Long = vpnStateRepo.activeAttemptId,
+        origin: ConnectionOrigin = ConnectionOrigin.HOME
+    ) {
         handshakeJob?.cancel()
         handshakeJob = scope.launch {
             try {
-                stopTunnelInternal()
-                if (!vpnStateRepo.isCurrentAttempt(attemptId)) return@launch
-
-                vpnStateRepo.updateState(
-                    VpnConnectionState.Connecting(
-                        profileId = profile.id,
-                        profileName = profile.name,
-                        engineType = TunnelEngineType.AMNEZIA_WG,
-                        connectingPhase = "پیکربندی اینترفیس تونل و مبهم‌سازی AmneziaWG..."
-                    ),
-                    attemptId
-                )
-
+                lateinit var tunnel: Tunnel
                 val parsedConfig = Config.parse(ByteArrayInputStream(confText.toByteArray(Charsets.UTF_8)))
                 val sanitizedName = profile.name
                     .replace(Regex("[^a-zA-Z0-9_=+.-]"), "_")
                     .take(Tunnel.NAME_MAX_LENGTH)
                     .ifBlank { "azad_awg" }
 
-                val tunnel = object : Tunnel {
+                tunnel = object : Tunnel {
                     override fun getName(): String = sanitizedName
                     override fun onStateChange(newState: Tunnel.State) {
                         vpnStateRepo.appendLog("AmneziaWG state -> $newState")
@@ -88,22 +85,50 @@ class AmneziaTunnelManager(
                     override fun isIpv4ResolutionPreferred(): Boolean = true
                 }
 
-                activeTunnel = tunnel
-                activeConfig = parsedConfig
-
-                backend.setState(tunnel, Tunnel.State.UP, parsedConfig)
-                if (!vpnStateRepo.isCurrentAttempt(attemptId)) {
+                tunnelMutex.withLock {
                     stopTunnelInternal()
+                    if (!vpnStateRepo.isCurrentAttempt(attemptId)) return@launch
+
+                    vpnStateRepo.updateState(
+                        VpnConnectionState.Connecting(
+                            profileId = profile.id,
+                            profileName = profile.name,
+                            engineType = TunnelEngineType.AMNEZIA_WG,
+                            connectingPhase = "پیکربندی اینترفیس تونل و مبهم‌سازی AmneziaWG...",
+                            origin = origin
+                        ),
+                        attemptId
+                    )
+
+                    activeTunnel = tunnel
+                    activeConfig = parsedConfig
+
+                    val firstAttempt = runCatching {
+                        backend.setState(tunnel, Tunnel.State.UP, parsedConfig)
+                    }
+                    if (firstAttempt.isFailure) {
+                        delay(350L)
+                        if (!vpnStateRepo.isCurrentAttempt(attemptId)) {
+                            stopTunnelInternal()
+                            return@launch
+                        }
+                        backend.setState(tunnel, Tunnel.State.UP, parsedConfig)
+                    }
+                }
+
+                if (!vpnStateRepo.isCurrentAttempt(attemptId)) {
+                    tunnelMutex.withLock { stopTunnelInternal() }
                     return@launch
                 }
 
-                vpnStateRepo.appendLog("AmneziaWG interface UP, initiating Noise IKpsk2 handshake -> ${profile.serverAddress}:${profile.serverPort}")
+                vpnStateRepo.appendLog("AmneziaWG interface UP [${origin.name}], initiating Noise IKpsk2 handshake -> ${profile.serverAddress}:${profile.serverPort}")
                 vpnStateRepo.updateState(
                     VpnConnectionState.Connecting(
                         profileId = profile.id,
                         profileName = profile.name,
                         engineType = TunnelEngineType.AMNEZIA_WG,
-                        connectingPhase = "ارسال بسته آزمایشی و انتظار برای هندشیک رمزنگاری شده..."
+                        connectingPhase = "ارسال بسته آزمایشی و انتظار برای هندشیک رمزنگاری شده...",
+                        origin = origin
                     ),
                     attemptId
                 )
@@ -151,7 +176,8 @@ class AmneziaTunnelManager(
                             profileId = profile.id,
                             profileName = profile.name,
                             engineType = TunnelEngineType.AMNEZIA_WG,
-                            connectingPhase = phase
+                            connectingPhase = phase,
+                            origin = origin
                         ),
                         attemptId
                     )
@@ -162,9 +188,12 @@ class AmneziaTunnelManager(
 
                 if (!handshakeVerified) {
                     vpnStateRepo.appendLog("AmneziaWG handshake timed out after 8s for ${profile.serverAddress}:${profile.serverPort}")
-                    stopTunnelInternal()
+                    tunnelMutex.withLock { stopTunnelInternal() }
                     vpnStateRepo.updateState(
-                        VpnConnectionState.Error("هندشیک AmneziaWG برقرار نشد (${profile.serverAddress}:${profile.serverPort})"),
+                        VpnConnectionState.Error(
+                            "هندشیک AmneziaWG برقرار نشد (${profile.serverAddress}:${profile.serverPort})",
+                            origin = origin
+                        ),
                         attemptId
                     )
                     return@launch
@@ -172,25 +201,26 @@ class AmneziaTunnelManager(
 
                 val handshakeDuration = (System.currentTimeMillis() - handshakeStartMs).coerceAtLeast(1L)
                 val connectedAt = System.currentTimeMillis()
-                vpnStateRepo.appendLog("AmneziaWG handshake verified in ${handshakeDuration}ms (rx=${lastRx}B): ${profile.name}")
+                vpnStateRepo.appendLog("AmneziaWG handshake verified in ${handshakeDuration}ms (rx=${lastRx}B) [${origin.name}]: ${profile.name}")
                 vpnStateRepo.updateState(
                     VpnConnectionState.Connected(
                         profileId = profile.id,
                         profileName = profile.name,
                         protocolLabel = profile.protocolEnum().displayName,
                         engineType = TunnelEngineType.AMNEZIA_WG,
-                        startedAtMs = connectedAt
+                        startedAtMs = connectedAt,
+                        origin = origin
                     ),
                     attemptId
                 )
-                startStatsPoller(tunnel, profile, connectedAt, attemptId)
+                startStatsPoller(tunnel, profile, connectedAt, attemptId, origin)
             } catch (_: CancellationException) {
                 // Normal cancellation on disconnect or tunnel switch
             } catch (t: Throwable) {
                 vpnStateRepo.appendLog("AmneziaWG start failed: ${t.message}")
-                stopTunnelInternal()
+                tunnelMutex.withLock { stopTunnelInternal() }
                 vpnStateRepo.updateState(
-                    VpnConnectionState.Error(t.message ?: "AmneziaWG failed to connect"),
+                    VpnConnectionState.Error(t.message ?: "AmneziaWG failed to connect", origin = origin),
                     attemptId
                 )
             }
@@ -227,7 +257,9 @@ class AmneziaTunnelManager(
     suspend fun stopTunnel() = withContext(Dispatchers.IO) {
         handshakeJob?.cancel()
         handshakeJob = null
-        stopTunnelInternal()
+        tunnelMutex.withLock {
+            stopTunnelInternal()
+        }
     }
 
     private fun stopTunnelInternal() {
@@ -247,7 +279,8 @@ class AmneziaTunnelManager(
         tunnel: Tunnel,
         profile: VpnProfileEntity,
         startedAt: Long,
-        attemptId: Long
+        attemptId: Long,
+        origin: ConnectionOrigin
     ) {
         statsJob?.cancel()
         statsJob = scope.launch {
@@ -276,7 +309,8 @@ class AmneziaTunnelManager(
                                 downlinkBps = downBps,
                                 uplinkTotal = totalTx,
                                 downlinkTotal = totalRx,
-                                activeConnections = stats.peers().size
+                                activeConnections = stats.peers().size,
+                                origin = origin
                             ),
                             attemptId
                         )

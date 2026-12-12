@@ -4,9 +4,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import com.example.data.local.UserSettings
+import com.example.data.model.ConnectionOrigin
+import com.example.data.model.QuickVpnPreset
+import com.example.data.model.TunnelEngineType
+import com.example.data.model.VpnConnectionState
+import com.example.ui.copyForLanguage
+import com.example.ui.screens.QuickVpnScreen
+import com.example.ui.theme.AzadNetTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,5 +76,73 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("nav_connect").performClick()
     composeTestRule.onNodeWithTag("home_lazy_list").performScrollToIndex(0)
     composeTestRule.onNodeWithTag("connect_toggle_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun quickVpnScreen_isolatesActiveOriginFromUnselectedPresets() {
+    composeTestRule.activityRule.scenario.onActivity { activity ->
+      activity.setContentView(
+        androidx.compose.ui.platform.ComposeView(activity).apply {
+          setContent {
+            AzadNetTheme(darkTheme = true) {
+              QuickVpnScreen(
+                copy = copyForLanguage("en"),
+                settings = UserSettings(quickVpnPreset = QuickVpnPreset.VERDE, language = "en"),
+                selectedProfile = null,
+                connectionState = VpnConnectionState.Connected(
+                  profileId = "sadaf_1",
+                  profileName = "Sadaf Tunnel",
+                  protocolLabel = "AmneziaWG",
+                  engineType = TunnelEngineType.AMNEZIA_WG,
+                  startedAtMs = System.currentTimeMillis(),
+                  origin = ConnectionOrigin.SADAF
+                ),
+                egressIpInfo = null,
+                onSelectPreset = {},
+                onSelectCountry = {},
+                onToggleQuickConnect = {},
+                onRefreshIp = {}
+              )
+            }
+          }
+        }
+      )
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("other_mode_active_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithText("PROTECT").assertIsDisplayed()
+  }
+
+  @Test
+  fun quickVpnScreen_isolatesScopedErrorFromOtherPresets() {
+    composeTestRule.activityRule.scenario.onActivity { activity ->
+      activity.setContentView(
+        androidx.compose.ui.platform.ComposeView(activity).apply {
+          setContent {
+            AzadNetTheme(darkTheme = true) {
+              QuickVpnScreen(
+                copy = copyForLanguage("en"),
+                settings = UserSettings(quickVpnPreset = QuickVpnPreset.VERDE, language = "en"),
+                selectedProfile = null,
+                connectionState = VpnConnectionState.Error(
+                  message = "Sadaf specific error",
+                  origin = ConnectionOrigin.SADAF
+                ),
+                egressIpInfo = null,
+                onSelectPreset = {},
+                onSelectCountry = {},
+                onToggleQuickConnect = {},
+                onRefreshIp = {}
+              )
+            }
+          }
+        }
+      )
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Sadaf specific error").assertDoesNotExist()
+    composeTestRule.onNodeWithText("PROTECT").assertIsDisplayed()
   }
 }

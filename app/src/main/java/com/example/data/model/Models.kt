@@ -137,7 +137,10 @@ sealed interface VpnConnectionState {
         val origin: ConnectionOrigin = ConnectionOrigin.HOME
     ) : VpnConnectionState
 
-    data class Error(val message: String) : VpnConnectionState
+    data class Error(
+        val message: String,
+        val origin: ConnectionOrigin? = null
+    ) : VpnConnectionState
 }
 
 data class VpnGateNode(

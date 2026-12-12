@@ -106,7 +106,10 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 val configJson = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 if (configJson.isNullOrBlank()) {
                     isServiceRunning = false
-                    vpnStateRepo.updateState(VpnConnectionState.Error("Empty Sing-Box configuration"), activeAttemptId)
+                    vpnStateRepo.updateState(
+                        VpnConnectionState.Error("Empty Sing-Box configuration", origin = activeOrigin),
+                        activeAttemptId
+                    )
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -163,7 +166,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                         val errMsg = probeResult.exceptionOrNull()?.message ?: "Proxy handshake failed"
                         vpnStateRepo.appendLog("Sing-Box handshake verification failed: $errMsg")
                         vpnStateRepo.updateState(
-                            VpnConnectionState.Error("سرور Sing-Box پاسخ نداد: $errMsg"),
+                            VpnConnectionState.Error("سرور Sing-Box پاسخ نداد: $errMsg", origin = origin),
                             attemptId
                         )
                         stopEngineInternal(stopServiceAfter = true, attemptId = attemptId)
@@ -195,7 +198,7 @@ class AzadBoxVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             } catch (t: Throwable) {
                 vpnStateRepo.appendLog("Sing-Box error: ${t.message}")
                 vpnStateRepo.updateState(
-                    VpnConnectionState.Error(t.message ?: "Sing-Box engine failed to start"),
+                    VpnConnectionState.Error(t.message ?: "Sing-Box engine failed to start", origin = origin),
                     attemptId
                 )
                 stopEngineInternal(stopServiceAfter = true, attemptId = attemptId)

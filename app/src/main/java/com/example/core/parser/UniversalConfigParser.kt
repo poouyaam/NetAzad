@@ -620,47 +620,120 @@ object UniversalConfigParser {
     }
 
     private fun parseClashYamlProxies(yamlText: String, subscriptionId: String?): List<VpnProfileEntity> {
-        val results = mutableListOf<VpnProfileEntity>()
+        val rawMaps = mutableListOf<Pair<String, Map<String, String>>>()
+
+        // 1. Inline Clash dicts: - {name: "...", type: vless, ...}
         val inlineRegex = Regex("""-\s*\{([^}]+)\}""")
         for (match in inlineRegex.findAll(yamlText)) {
             val fields = match.groupValues[1].split(",").mapNotNull { part ->
                 val kv = part.split(":", limit = 2)
                 if (kv.size == 2) kv[0].trim().lowercase() to kv[1].trim().trim('"', '\'') else null
             }.toMap()
+            if (fields.isNotEmpty()) rawMaps.add(match.value to fields)
+        }
 
+        // 2. Standard multi-line Clash YAML items under proxies:
+        val lines = yamlText.lines()
+        var currentFields: MutableMap<String, String>? = null
+        val currentRawLines = mutableListOf<String>()
+        fun flushCurrent() {
+            val f = currentFields
+            if (f != null && f.isNotEmpty()) {
+                rawMaps.add(currentRawLines.joinToString("\n") to f)
+            }
+            currentFields = null
+            currentRawLines.clear()
+        }
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (trimmed.startsWith("- ") && !trimmed.startsWith("- {")) {
+                flushCurrent()
+                currentFields = mutableMapOf()
+                currentRawLines.add(trimmed)
+                val firstPart = trimmed.removePrefix("- ").trim()
+                val kv = firstPart.split(":", limit = 2)
+                if (kv.size == 2) {
+                    currentFields!![kv[0].trim().lowercase()] = kv[1].trim().trim('"', '\'')
+                }
+            } else if (currentFields != null && line.firstOrNull()?.isWhitespace() == true && trimmed.contains(":")) {
+                currentRawLines.add(trimmed)
+                val kv = trimmed.split(":", limit = 2)
+                if (kv.size == 2) {
+                    val key = kv[0].trim().lowercase()
+                    val valStr = kv[1].trim().trim('"', '\'')
+                    if (valStr.isNotEmpty() && !valStr.startsWith("{")) {
+                        currentFields!![key] = valStr
+                    } else if (key == "ws-opts" || key == "grpc-opts") {
+                        // sub-keys path/host/grpc-service-name follow on next indented lines
+                    }
+                }
+            } else if (trimmed.startsWith("proxy-groups:") || trimmed.startsWith("rules:")) {
+                flushCurrent()
+                break
+            } else if (currentFields != null && line.firstOrNull()?.isWhitespace() != true) {
+                flushCurrent()
+            }
+        }
+        flushCurrent()
+
+        val results = mutableListOf<VpnProfileEntity>()
+        val seenKeys = mutableSetOf<String>()
+        for ((rawSnippet, fields) in rawMaps) {
             val type = fields["type"]?.lowercase() ?: continue
             val server = fields["server"] ?: continue
             val port = fields["port"]?.toIntOrNull() ?: continue
             val name = fields["name"] ?: "$type-$server"
+            val dedupKey = "$type|$server|$port|$name"
+            if (!seenKeys.add(dedupKey)) continue
+
+            val sni = fields["servername"] ?: fields["sni"]
+            val net = fields["network"] ?: "tcp"
+            val path = fields["path"]
+            val hostHeader = fields["host"]
+            val grpcSvc = fields["grpc-service-name"] ?: fields["servicename"]
 
             val outbound = when (type) {
                 "vless" -> SingBoxConfigBuilder.buildVlessOutboundJson(
                     server = server, port = port,
                     uuid = fields["uuid"] ?: continue,
                     flow = fields["flow"] ?: "",
-                    security = if (fields["tls"] == "true") "tls" else "none",
-                    sni = fields["servername"] ?: fields["sni"],
-                    network = fields["network"] ?: "tcp"
+                    security = if (!fields["public-key"].isNullOrBlank()) "reality" else if (fields["tls"] == "true") "tls" else "none",
+                    sni = sni,
+                    fingerprint = fields["client-fingerprint"] ?: "chrome",
+                    realityPublicKey = fields["public-key"],
+                    realityShortId = fields["short-id"],
+                    network = net,
+                    wsPath = path,
+                    wsHost = hostHeader,
+                    grpcServiceName = grpcSvc
                 )
                 "vmess" -> SingBoxConfigBuilder.buildVmessOutboundJson(
                     server = server, port = port,
                     uuid = fields["uuid"] ?: continue,
                     alterId = fields["alterid"]?.toIntOrNull() ?: 0,
                     tlsEnabled = fields["tls"] == "true",
-                    sni = fields["servername"] ?: fields["sni"],
-                    network = fields["network"] ?: "tcp"
+                    sni = sni,
+                    network = net,
+                    wsPath = path,
+                    wsHost = hostHeader,
+                    grpcServiceName = grpcSvc
                 )
                 "trojan" -> SingBoxConfigBuilder.buildTrojanOutboundJson(
                     server = server, port = port,
                     password = fields["password"] ?: continue,
-                    sni = fields["sni"] ?: server
+                    sni = sni ?: server,
+                    network = net,
+                    wsPath = path,
+                    wsHost = hostHeader,
+                    grpcServiceName = grpcSvc
                 )
                 "ss" -> SingBoxConfigBuilder.buildShadowsocksOutboundJson(
                     server = server, port = port,
                     method = fields["cipher"] ?: "aes-256-gcm",
                     password = fields["password"] ?: continue
                 )
-                "hysteria2" -> SingBoxConfigBuilder.buildHysteria2OutboundJson(
+                "hysteria2", "hy2" -> SingBoxConfigBuilder.buildHysteria2OutboundJson(
                     server = server, port = port,
                     password = fields["password"] ?: continue,
                     sni = fields["sni"] ?: server
@@ -677,9 +750,10 @@ object UniversalConfigParser {
                     serverAddress = server,
                     serverPort = port,
                     countryCode = inferCountryCode(name),
-                    rawUriOrConfig = match.value,
+                    rawUriOrConfig = rawSnippet,
                     singBoxOutboundJson = outbound,
-                    subscriptionId = subscriptionId
+                    subscriptionId = subscriptionId,
+                    tlsFragmentSupported = fields["tls"] == "true" || type == "trojan"
                 )
             )
         }
