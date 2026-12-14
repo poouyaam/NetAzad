@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AzadNet"
+rootProject.name = "AzadNetplus"
 
 include(":app")

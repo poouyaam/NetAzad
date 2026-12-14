@@ -206,14 +206,14 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Shield,
-                                contentDescription = "AzadNet Logo",
+                                contentDescription = "AzadNetplus Logo",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(8.dp).size(24.dp)
                             )
                         }
                         Column {
                             Text(
-                                text = "AzadNet",
+                                text = "AzadNetplus",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold
                             )

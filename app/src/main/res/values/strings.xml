@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">AzadNet</string>
+    <string name="app_name">AzadNetplus</string>
     <string name="action_disconnect">Disconnect</string>
     <string name="cd_hero_network">Encrypted network mesh illustration</string>
     <string name="cd_connect_shield">Toggle VPN connection</string>

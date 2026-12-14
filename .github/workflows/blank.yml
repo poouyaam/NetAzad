@@ -1,4 +1,4 @@
-name: Build AzadNet Android APK
+name: Build AzadNetplus Android APK
 
 on:
   push:
@@ -36,18 +36,21 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
+      - name: Run Unit & UI Tests
+        run: ./gradlew :app:testDebugUnitTest
+
       - name: Build Real Signed Debug APK
         run: ./gradlew :app:assembleDebug
 
       - name: Prepare APK folder
         run: |
           mkdir -p "برنامه اندروید"
-          cp app/build/outputs/apk/debug/app-debug.apk "برنامه اندروید/AzadNet.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "برنامه اندروید/AzadNetplus.apk"
 
-      - name: Upload AzadNet APK artifact
+      - name: Upload AzadNetplus APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AzadNet-Android-APK
+          name: AzadNetplus-Android-APK
           path: |
-            برنامه اندروید/AzadNet.apk
+            برنامه اندروید/AzadNetplus.apk
           retention-days: 30

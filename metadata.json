@@ -1,5 +1,5 @@
 {
-  "name": "AzadNet",
+  "name": "AzadNetplus",
   "description": "Multi-protocol anti-censorship VPN and proxy client supporting sing-box, AmneziaWG, WARP, SoftEther VPN Gate, Shadowsocks, and obfuscated subscriptions.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
