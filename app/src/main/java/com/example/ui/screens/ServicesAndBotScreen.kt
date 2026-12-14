@@ -349,22 +349,33 @@ fun ServicesAndBotScreen(
 
                 // 3. Upstream Proxy GitHub Repositories Header
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(copy.botSourcesTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        OutlinedButton(
-                            onClick = { showAddRepoDialog = true },
-                            modifier = Modifier
-                                .testTag("add_bot_repo_button")
-                                .minimumInteractiveComponentSize()
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(copy.addBotRepo)
+                            Text(copy.botSourcesTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = { showAddRepoDialog = true },
+                                modifier = Modifier
+                                    .testTag("add_bot_repo_button")
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(copy.addBotRepo)
+                            }
                         }
+                        Text(
+                            text = if (isRtl) {
+                                "سرورهای عمومی فقط از نظر دسترسی شبکه بررسی می‌شوند؛ اپراتورشان قابل‌اعتماد فرض نشود و اطلاعات حساس ارسال نکنید."
+                            } else {
+                                "Public relays are checked for reachability only; operators are untrusted. Avoid sending sensitive traffic."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AzadAmber
+                        )
                     }
                 }
 

@@ -29,10 +29,12 @@ jobs:
 
           SOURCES = [
               "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
-              "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/vless.txt",
-              "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/trojan.txt",
-              "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/ss.txt",
-              "https://raw.githubusercontent.com/epodonios/v2ray-configs/main/Sub1.txt",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vmess",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/trojan",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/ss",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/hysteria2",
+              "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/tuic",
           ]
 
           raw_uris = []

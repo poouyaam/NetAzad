@@ -51,41 +51,60 @@ data class UserSettings(
                 ecosystemName = SourceEcosystem.HIDDIFY.name
             ),
             BotRepoSource(
-                id = "bot_barryfar_vless",
-                name = "barry-far / V2ray-Configs (VLESS)",
-                repoSlug = "barry-far/V2ray-Configs",
-                rawUrl = "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/vless.txt",
-                ecosystemName = SourceEcosystem.MAHSANG.name
-            ),
-            BotRepoSource(
-                id = "bot_barryfar_trojan",
-                name = "barry-far / V2ray-Configs (Trojan)",
-                repoSlug = "barry-far/V2ray-Configs",
-                rawUrl = "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/trojan.txt",
-                ecosystemName = SourceEcosystem.HIDDIFY.name
-            ),
-            BotRepoSource(
-                id = "bot_barryfar_ss",
-                name = "barry-far / V2ray-Configs (Shadowsocks)",
-                repoSlug = "barry-far/V2ray-Configs",
-                rawUrl = "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/Splitted-By-Protocol/ss.txt",
-                ecosystemName = SourceEcosystem.ADITYA_SS.name
-            ),
-            BotRepoSource(
-                id = "bot_epodonios",
-                name = "epodonios / v2ray-configs",
-                repoSlug = "epodonios/v2ray-configs",
-                rawUrl = "https://raw.githubusercontent.com/epodonios/v2ray-configs/main/Sub1.txt",
-                ecosystemName = SourceEcosystem.FREEDOM_GUARD.name
-            ),
-            BotRepoSource(
                 id = "bot_tgparse_vless",
-                name = "Surfboardv2ray / TGParse",
+                name = "Surfboardv2ray / TGParse (VLESS)",
                 repoSlug = "Surfboardv2ray/TGParse",
                 rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless",
                 ecosystemName = SourceEcosystem.MAHSANG.name
+            ),
+            BotRepoSource(
+                id = "bot_tgparse_vmess",
+                name = "Surfboardv2ray / TGParse (VMess)",
+                repoSlug = "Surfboardv2ray/TGParse",
+                rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vmess",
+                ecosystemName = SourceEcosystem.HIDDIFY.name
+            ),
+            BotRepoSource(
+                id = "bot_tgparse_trojan",
+                name = "Surfboardv2ray / TGParse (Trojan)",
+                repoSlug = "Surfboardv2ray/TGParse",
+                rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/trojan",
+                ecosystemName = SourceEcosystem.HIDDIFY.name
+            ),
+            BotRepoSource(
+                id = "bot_tgparse_ss",
+                name = "Surfboardv2ray / TGParse (Shadowsocks)",
+                repoSlug = "Surfboardv2ray/TGParse",
+                rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/ss",
+                ecosystemName = SourceEcosystem.ADITYA_SS.name
+            ),
+            BotRepoSource(
+                id = "bot_tgparse_hysteria2",
+                name = "Surfboardv2ray / TGParse (Hysteria2)",
+                repoSlug = "Surfboardv2ray/TGParse",
+                rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/hysteria2",
+                ecosystemName = SourceEcosystem.HIDDIFY.name
+            ),
+            BotRepoSource(
+                id = "bot_tgparse_tuic",
+                name = "Surfboardv2ray / TGParse (TUIC)",
+                repoSlug = "Surfboardv2ray/TGParse",
+                rawUrl = "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/tuic",
+                ecosystemName = SourceEcosystem.MAHSANG.name
             )
         )
+
+        fun mergeBotSources(storedSources: List<BotRepoSource>): List<BotRepoSource> {
+            if (storedSources.isEmpty()) return DEFAULT_BOT_SOURCES
+
+            val storedById = storedSources.associateBy(BotRepoSource::id)
+            val defaults = DEFAULT_BOT_SOURCES.map { source ->
+                source.copy(enabled = storedById[source.id]?.enabled ?: source.enabled)
+            }
+            val defaultIds = defaults.mapTo(mutableSetOf(), BotRepoSource::id)
+            val customSources = storedSources.filter { it.isCustom && it.id !in defaultIds }
+            return defaults + customSources
+        }
     }
 }
 
@@ -132,11 +151,12 @@ class UserPreferencesRepository(private val context: Context) {
             runCatching { json.decodeFromString(AdvancedRoutingConfig.serializer(), raw) }.getOrNull()
         } ?: defaultAdv
 
-        val botSources = prefs[Keys.BOT_SOURCES_JSON]?.let { raw ->
+        val savedBotSources = prefs[Keys.BOT_SOURCES_JSON]?.let { raw ->
             runCatching {
                 json.decodeFromString<List<BotRepoSource>>(raw)
             }.getOrNull()?.takeIf { it.isNotEmpty() }
-        } ?: UserSettings.DEFAULT_BOT_SOURCES
+        }
+        val botSources = UserSettings.mergeBotSources(savedBotSources.orEmpty())
 
         UserSettings(
             selectedProfileId = prefs[Keys.SELECTED_PROFILE_ID],

@@ -12,6 +12,7 @@ import com.example.core.parser.UniversalConfigParser
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.AdvancedRoutingConfig
+import com.example.data.model.BotRepoSource
 import com.example.data.model.CustomRoutingRule
 import com.example.data.model.RoutingRuleAction
 import com.example.data.model.RoutingRuleMatchType
@@ -457,5 +458,35 @@ class ExampleRobolectricTest {
     val rawUrls = UpstreamProxyBotAndMonitor.resolveCandidateRawUrls("https://github.com/mahdibland/V2RayAggregator")
     assertTrue(rawUrls.any { it.contains("raw.githubusercontent.com/mahdibland/V2RayAggregator/main/sub/sub_merge.txt") })
     assertTrue(rawUrls.any { it.contains("raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt") })
+  }
+
+  @Test
+  fun `bot source catalog refresh preserves enabled settings and custom sources`() {
+    val oldDefault = UserSettings.DEFAULT_BOT_SOURCES.first()
+    val custom = BotRepoSource(
+      id = "bot_custom_test",
+      name = "My feed",
+      repoSlug = "example/feed",
+      rawUrl = "https://example.com/feed",
+      isCustom = true
+    )
+    val merged = UserSettings.mergeBotSources(
+      listOf(
+        oldDefault.copy(rawUrl = "https://example.com/retired-feed", enabled = false),
+        BotRepoSource(
+          id = "bot_barryfar_vless",
+          name = "Retired source",
+          repoSlug = "barry-far/V2ray-Configs",
+          rawUrl = "https://example.com/retired-source"
+        ),
+        custom
+      )
+    )
+
+    assertEquals(oldDefault.rawUrl, merged.first().rawUrl)
+    assertFalse(merged.first().enabled)
+    assertTrue(merged.any { it.id == custom.id && it.rawUrl == custom.rawUrl })
+    assertFalse(merged.any { it.id == "bot_barryfar_vless" })
+    assertEquals(UserSettings.DEFAULT_BOT_SOURCES.size + 1, merged.size)
   }
 }
