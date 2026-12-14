@@ -38,10 +38,12 @@ jobs:
             base64 -d debug.keystore.base64 > debug.keystore
           else
             store_password="$(openssl rand -hex 24)"
-            key_password="$(openssl rand -hex 24)"
+            key_password="$store_password"
             key_alias="azadnetplus"
+            echo "::add-mask::$store_password"
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
+              -storetype JKS \
               -storepass "$store_password" \
               -keypass "$key_password" \
               -alias "$key_alias" \
