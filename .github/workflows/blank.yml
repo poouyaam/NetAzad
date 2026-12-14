@@ -15,19 +15,73 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare debug keystore and .env
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_STORE_PASSWORD: ${{ secrets.DEBUG_STORE_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+          mkdir -p "app-download"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+          else
+            store_password="$(openssl rand -hex 24)"
+            key_password="$store_password"
+            key_alias="azadnetplus"
+            echo "::add-mask::$store_password"
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storetype JKS \
+              -storepass "$store_password" \
+              -keypass "$key_password" \
+              -alias "$key_alias" \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 10000 \
+              -dname "CN=AzadNetplus, OU=Android, O=AzadNet, L=NA, ST=NA, C=US"
+            {
+              printf 'DEBUG_STORE_PASSWORD=%s\n' "$store_password"
+              printf 'DEBUG_KEY_ALIAS=%s\n' "$key_alias"
+              printf 'DEBUG_KEY_PASSWORD=%s\n' "$key_password"
+            } >> "$GITHUB_ENV"
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              mkdir -p "app-download/signing-key"
+              cp debug.keystore "app-download/signing-key/debug.keystore"
+              {
+                echo "AzadNetplus APK signing key"
+                echo
+                echo "Keep this file and debug.keystore private. These credentials are required"
+                echo "to sign future updates that can replace this APK without uninstalling it."
+                echo
+                printf 'DEBUG_KEY_ALIAS=%s\n' "$key_alias"
+                printf 'DEBUG_STORE_PASSWORD=%s\n' "$store_password"
+                printf 'DEBUG_KEY_PASSWORD=%s\n' "$key_password"
+                echo "DEBUG_KEYSTORE_BASE64=<base64-encode debug.keystore before saving as a GitHub Actions repository secret>"
+              } > "app-download/signing-key/signing-credentials.txt"
+            fi
+          fi
+          if [ ! -f debug.keystore ]; then
+            echo "::error::No signing keystore was created."
+            exit 1
+          fi
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ] || [ -f debug.keystore.base64 ]; then
+            {
+              printf 'DEBUG_STORE_PASSWORD=%s\n' "${DEBUG_STORE_PASSWORD:-android}"
+              printf 'DEBUG_KEY_ALIAS=%s\n' "${DEBUG_KEY_ALIAS:-androiddebugkey}"
+              printf 'DEBUG_KEY_PASSWORD=%s\n' "${DEBUG_KEY_PASSWORD:-android}"
+            } >> "$GITHUB_ENV"
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
@@ -44,13 +98,11 @@ jobs:
 
       - name: Prepare APK folder
         run: |
-          mkdir -p "برنامه اندروید"
-          cp app/build/outputs/apk/debug/app-debug.apk "برنامه اندروید/AzadNetplus.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "app-download/AzadNetplus.apk"
 
       - name: Upload AzadNetplus APK artifact
         uses: actions/upload-artifact@v6
         with:
           name: AzadNetplus-Android-APK
-          path: |
-            برنامه اندروید/AzadNetplus.apk
-          retention-days: 30
+          path: app-download/
+          retention-days: 90

@@ -21,6 +21,23 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
+internal fun classifyVerificationStatus(
+    tunnelPassed: Boolean,
+    cleanDnsPassed: Boolean,
+    globalWebPassed: Boolean,
+    youtubePassed: Boolean,
+    githubPassed: Boolean,
+    hasEgressIp: Boolean
+): VerificationOverallStatus {
+    val passedCount = listOf(tunnelPassed, cleanDnsPassed, globalWebPassed, youtubePassed, githubPassed).count { it }
+    return when {
+        tunnelPassed && youtubePassed && (globalWebPassed || cleanDnsPassed) ->
+            VerificationOverallStatus.VERIFIED_UNFILTERED
+        passedCount > 0 || hasEgressIp -> VerificationOverallStatus.PARTIAL_ACCESS
+        else -> VerificationOverallStatus.FAILED
+    }
+}
+
 /**
  * Real network latency, TLS probe, download speed benchmark, and post-connection
  * unfiltered internet verifier for proxy and VPN tunnels.
@@ -188,9 +205,11 @@ class NetworkSpeedAndReachabilityTester(
             val googleDeferred = async {
                 probeEndpoint(client, "https://www.google.com/generate_204", expectedStatus = setOf(200, 204))
             }
-            val restrictedDeferred = async {
-                val yt = probeEndpoint(client, "https://www.youtube.com/generate_204", expectedStatus = setOf(200, 204))
-                if (yt.passed) yt else probeEndpoint(client, "https://api.github.com/zen", expectedStatus = setOf(200))
+            val youtubeDeferred = async {
+                probeEndpoint(client, "https://www.youtube.com/generate_204", expectedStatus = setOf(200, 204))
+            }
+            val githubDeferred = async {
+                probeEndpoint(client, "https://api.github.com/zen", expectedStatus = setOf(200))
             }
             val egressDeferred = async {
                 subscriptionFetcher.fetchEgressIpInfo(socksProxyPort = socksProxyPort).getOrNull()
@@ -202,7 +221,8 @@ class NetworkSpeedAndReachabilityTester(
             val tunnelProbe = tunnelProbeDeferred.await()
             val dnsCheck = dnsCheckDeferred.await()
             val googleProbe = googleDeferred.await()
-            val restrictedProbe = restrictedDeferred.await()
+            val youtubeProbe = youtubeDeferred.await()
+            val githubProbe = githubDeferred.await()
             val egress: EgressIpInfo? = egressDeferred.await()
             val speed = speedDeferred.await()
 
@@ -233,23 +253,31 @@ class NetworkSpeedAndReachabilityTester(
                 ),
                 VerificationCheckItem(
                     id = "unfiltered_services",
-                    labelEn = "Unfiltered Services (YouTube/GitHub)",
-                    labelFa = "سرویس‌های فیلترشده (YouTube)",
-                    passed = restrictedProbe.passed,
-                    latencyMs = restrictedProbe.latencyMs,
-                    detail = if (restrictedProbe.passed) "HTTP ${restrictedProbe.httpCode}" else (restrictedProbe.error ?: "Unreachable")
+                    labelEn = "YouTube access",
+                    labelFa = "دسترسی به YouTube",
+                    passed = youtubeProbe.passed,
+                    latencyMs = youtubeProbe.latencyMs,
+                    detail = if (youtubeProbe.passed) "HTTP ${youtubeProbe.httpCode}" else (youtubeProbe.error ?: "Unreachable")
+                ),
+                VerificationCheckItem(
+                    id = "github_access",
+                    labelEn = "GitHub access",
+                    labelFa = "دسترسی به GitHub",
+                    passed = githubProbe.passed,
+                    latencyMs = githubProbe.latencyMs,
+                    detail = if (githubProbe.passed) "HTTP ${githubProbe.httpCode}" else (githubProbe.error ?: "Unreachable")
                 )
             )
 
             val passedCount = checks.count { it.passed }
-            val status = when {
-                tunnelProbe.passed && restrictedProbe.passed && (googleProbe.passed || dnsCheck.passed) ->
-                    VerificationOverallStatus.VERIFIED_UNFILTERED
-                passedCount >= 1 || egress != null ->
-                    VerificationOverallStatus.PARTIAL_ACCESS
-                else ->
-                    VerificationOverallStatus.FAILED
-            }
+            val status = classifyVerificationStatus(
+                tunnelPassed = tunnelProbe.passed,
+                cleanDnsPassed = dnsCheck.passed,
+                globalWebPassed = googleProbe.passed,
+                youtubePassed = youtubeProbe.passed,
+                githubPassed = githubProbe.passed,
+                hasEgressIp = egress != null
+            )
 
             val summary = when (status) {
                 VerificationOverallStatus.VERIFIED_UNFILTERED -> if (isEn) {
@@ -258,9 +286,9 @@ class NetworkSpeedAndReachabilityTester(
                     "اتصال برقرار شد! اینترنت آزاد و بدون فیلتر با موفقیت تایید شد."
                 }
                 VerificationOverallStatus.PARTIAL_ACCESS -> if (isEn) {
-                    "Tunnel connected ($passedCount/4 checks passed). Some global hosts timed out."
+                    "Tunnel connected ($passedCount/${checks.size} checks passed). Some global hosts timed out."
                 } else {
-                    "تونل متصل است اما بخشی از بررسی‌ها ناموفق بود ($passedCount از ۴ تایید شد)."
+                    "تونل متصل است اما بخشی از بررسی‌ها ناموفق بود ($passedCount از ${checks.size} تایید شد)."
                 }
                 VerificationOverallStatus.FAILED -> if (isEn) {
                     "Tunnel active, but traffic probes failed. Switch server or method."
