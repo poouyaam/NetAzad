@@ -334,7 +334,13 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("routing_rule_pattern_input").performTextInput(".shaparak.ir")
     composeTestRule.onNodeWithTag("routing_save_rule_button").performClick()
 
-    composeTestRule.waitForIdle()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      runCatching {
+        composeTestRule.onNodeWithText(".shaparak.ir").fetchSemanticsNode()
+      }.isSuccess
+    }
+    composeTestRule.onNodeWithTag("routing_rules_list")
+      .performScrollToNode(hasText(".shaparak.ir"))
     composeTestRule.onNodeWithText(".shaparak.ir").assertIsDisplayed()
     composeTestRule.onNodeWithTag("routing_back_button").performClick()
   }
