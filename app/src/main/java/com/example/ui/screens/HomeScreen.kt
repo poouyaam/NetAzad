@@ -38,8 +38,10 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -88,11 +90,13 @@ import com.example.R
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.ConnectionMethod
+import com.example.data.model.ConnectionVerificationReport
 import com.example.data.model.EgressIpInfo
 import com.example.data.model.SourceEcosystem
 import com.example.data.model.VpnConnectionState
 import com.example.data.model.VpnProtocol
 import com.example.ui.AppCopy
+import com.example.ui.components.ConnectionVerificationCard
 import com.example.ui.copyForLanguage
 import com.example.ui.theme.AzadAmber
 import com.example.ui.theme.AzadCoral
@@ -125,7 +129,12 @@ fun HomeScreen(
     onToggleTlsFragment: (Boolean) -> Unit,
     onToggleMux: (Boolean) -> Unit,
     onSelectDoh: (String) -> Unit,
-    onToggleLanguage: () -> Unit
+    onToggleLanguage: () -> Unit,
+    verificationReport: ConnectionVerificationReport? = null,
+    isVerifyingConnection: Boolean = false,
+    onVerifyConnection: () -> Unit = {},
+    onOpenRoutingRules: () -> Unit = {},
+    onOpenServicesBot: () -> Unit = {}
 ) {
     val isConnected = connectionState is VpnConnectionState.Connected
     val isConnecting = connectionState is VpnConnectionState.Connecting
@@ -664,6 +673,18 @@ fun HomeScreen(
                         label = { Text(copy.vpnGateShortcut) },
                         leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
+                    AssistChip(
+                        onClick = onOpenRoutingRules,
+                        label = { Text(copy.routingScreenTitle) },
+                        leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("home_open_routing_chip")
+                    )
+                    AssistChip(
+                        onClick = onOpenServicesBot,
+                        label = { Text(copy.servicesBotScreenTitle) },
+                        leadingIcon = { Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp), tint = AzadEmerald) },
+                        modifier = Modifier.testTag("home_open_bot_chip")
+                    )
                 }
             }
 
@@ -688,6 +709,22 @@ fun HomeScreen(
                             TelemetryStat(copy.duration, formatDuration(elapsedSec), MaterialTheme.colorScheme.onSurface)
                             TelemetryStat(copy.connections, conn.activeConnections.toString(), AzadAmber)
                         }
+                    }
+                }
+            }
+
+            // Post-Connection Bypass & Unfiltered Internet Verifier Card
+            item {
+                AnimatedVisibility(
+                    visible = connectionState is VpnConnectionState.Connected && verificationReport != null
+                ) {
+                    verificationReport?.let { report ->
+                        ConnectionVerificationCard(
+                            copy = copy,
+                            report = report,
+                            isVerifying = isVerifyingConnection,
+                            onReverify = onVerifyConnection
+                        )
                     }
                 }
             }

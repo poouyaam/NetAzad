@@ -78,10 +78,12 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.ConnectionOrigin
+import com.example.data.model.ConnectionVerificationReport
 import com.example.data.model.EgressIpInfo
 import com.example.data.model.QuickVpnPreset
 import com.example.data.model.VpnConnectionState
 import com.example.ui.AppCopy
+import com.example.ui.components.ConnectionVerificationCard
 import com.example.ui.copyForLanguage
 import com.example.ui.theme.AzadAmber
 import com.example.ui.theme.AzadCoral
@@ -130,7 +132,10 @@ fun QuickVpnScreen(
     onSelectCountry: (String) -> Unit,
     onToggleQuickConnect: () -> Unit,
     onDisconnectActive: () -> Unit = {},
-    onRefreshIp: () -> Unit
+    onRefreshIp: () -> Unit,
+    verificationReport: ConnectionVerificationReport? = null,
+    isVerifyingConnection: Boolean = false,
+    onVerifyConnection: () -> Unit = {}
 ) {
     val activePreset = settings.quickVpnPreset
     val currentPresetOrigin = when (activePreset) {
@@ -341,6 +346,19 @@ fun QuickVpnScreen(
                         selectedProfile = selectedProfile,
                         egressIpInfo = egressIpInfo,
                         onToggleConnect = onToggleQuickConnect
+                    )
+                }
+            }
+
+            // Scoped Post-Connection Bypass Verifier (only shown when this preset owns the active VPN tunnel)
+            if (scopedState is VpnConnectionState.Connected && verificationReport != null) {
+                item {
+                    ConnectionVerificationCard(
+                        copy = copy,
+                        report = verificationReport,
+                        isVerifying = isVerifyingConnection,
+                        onReverify = onVerifyConnection,
+                        forceDarkSurface = true
                     )
                 }
             }

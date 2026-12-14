@@ -62,7 +62,9 @@ import com.example.ui.AzadViewModel
 import com.example.ui.copyForLanguage
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.QuickVpnScreen
+import com.example.ui.screens.RoutingRulesScreen
 import com.example.ui.screens.ServersScreen
+import com.example.ui.screens.ServicesAndBotScreen
 import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.VpnGateScreen
 import com.example.ui.theme.AzadNetTheme
@@ -73,6 +75,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteServers
 @Serializable data object RouteVpnGate
 @Serializable data object RouteTools
+@Serializable data object RouteRouting
+@Serializable data object RouteServiceBot
 
 private data class NavTab(
     val route: Any,
@@ -109,6 +113,15 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
     val warpScanResults by viewModel.warpScanResults.collectAsStateWithLifecycle()
     val isScanningWarp by viewModel.isScanningWarp.collectAsStateWithLifecycle()
     val logs by viewModel.engineLogs.collectAsStateWithLifecycle()
+    val verificationReport by viewModel.verificationReport.collectAsStateWithLifecycle()
+    val isVerifyingConnection by viewModel.isVerifyingConnection.collectAsStateWithLifecycle()
+    val speedTestResult by viewModel.speedTestResult.collectAsStateWithLifecycle()
+    val isRunningSpeedTest by viewModel.isRunningSpeedTest.collectAsStateWithLifecycle()
+    val serverBenchmarks by viewModel.serverBenchmarks.collectAsStateWithLifecycle()
+    val serviceStatuses by viewModel.serviceStatuses.collectAsStateWithLifecycle()
+    val botSyncReport by viewModel.botSyncReport.collectAsStateWithLifecycle()
+    val isAuditingServices by viewModel.isAuditingServices.collectAsStateWithLifecycle()
+    val isBotSyncing by viewModel.isBotSyncing.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -215,7 +228,8 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                         if (!useRail) {
                             NavigationBar {
                                 tabs.forEach { tab ->
-                                    val selected = currentRouteName.contains(tab.routeClassName)
+                                    val selected = currentRouteName.contains(tab.routeClassName) ||
+                                        (tab.route == RouteTools && (currentRouteName.contains("RouteRouting") || currentRouteName.contains("RouteServiceBot")))
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { navigateToTab(tab.route) },
@@ -241,7 +255,8 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                         if (useRail) {
                             NavigationRail {
                                 tabs.forEach { tab ->
-                                    val selected = currentRouteName.contains(tab.routeClassName)
+                                    val selected = currentRouteName.contains(tab.routeClassName) ||
+                                        (tab.route == RouteTools && (currentRouteName.contains("RouteRouting") || currentRouteName.contains("RouteServiceBot")))
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = { navigateToTab(tab.route) },
@@ -295,7 +310,12 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                         onSelectDoh = { viewModel.setDohServer(it) },
                                         onToggleLanguage = {
                                             viewModel.setLanguage(if (settings.language == "fa") "en" else "fa")
-                                        }
+                                        },
+                                        verificationReport = verificationReport,
+                                        isVerifyingConnection = isVerifyingConnection,
+                                        onVerifyConnection = { viewModel.verifyActiveVpnConnection() },
+                                        onOpenRoutingRules = { navController.navigate(RouteRouting) },
+                                        onOpenServicesBot = { navController.navigate(RouteServiceBot) }
                                     )
                                 }
                                 composable<RouteQuickVpn> {
@@ -329,7 +349,10 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                             }
                                         },
                                         onDisconnectActive = { viewModel.disconnect() },
-                                        onRefreshIp = { viewModel.checkEgressIp(silent = true) }
+                                        onRefreshIp = { viewModel.checkEgressIp(silent = true) },
+                                        verificationReport = verificationReport,
+                                        isVerifyingConnection = isVerifyingConnection,
+                                        onVerifyConnection = { viewModel.verifyActiveVpnConnection() }
                                     )
                                 }
                                 composable<RouteServers> {
@@ -351,7 +374,9 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                         onTestSingleLatency = { viewModel.testSingleProfileLatency(it) },
                                         onToggleFavorite = { viewModel.toggleFavorite(it) },
                                         onDeleteProfile = { viewModel.deleteProfile(it) },
-                                        onRegisterWarp = { viewModel.registerFreeWarpProfile(enableAwgObfuscation = true) }
+                                        onRegisterWarp = { viewModel.registerFreeWarpProfile(enableAwgObfuscation = true) },
+                                        serverBenchmarks = serverBenchmarks,
+                                        onOpenServicesBot = { navController.navigate(RouteServiceBot) }
                                     )
                                 }
                                 composable<RouteVpnGate> {
@@ -387,7 +412,61 @@ fun AzadNetRoot(viewModel: AzadViewModel = viewModel()) {
                                         onToggleLanguage = {
                                             viewModel.setLanguage(if (settings.language == "fa") "en" else "fa")
                                         },
-                                        onClearLogs = { viewModel.clearLogs() }
+                                        onClearLogs = { viewModel.clearLogs() },
+                                        speedTestResult = speedTestResult,
+                                        isRunningSpeedTest = isRunningSpeedTest,
+                                        connectionState = connectionState,
+                                        verificationReport = verificationReport,
+                                        isVerifyingConnection = isVerifyingConnection,
+                                        onRunSpeedTest = { viewModel.runDownloadSpeedTest() },
+                                        onVerifyConnection = { viewModel.verifyActiveVpnConnection() },
+                                        onOpenRoutingRules = { navController.navigate(RouteRouting) },
+                                        onOpenServicesBot = { navController.navigate(RouteServiceBot) }
+                                    )
+                                }
+                                composable<RouteRouting> {
+                                    RoutingRulesScreen(
+                                        copy = copy,
+                                        isRtl = copy.isRtl,
+                                        config = settings.advancedRouting,
+                                        connectionState = connectionState,
+                                        onBack = { navController.popBackStack() },
+                                        onSetDefaultAction = { viewModel.setDefaultRoutingAction(it) },
+                                        onToggleBypassLan = { viewModel.setBypassLan(it) },
+                                        onToggleBlockAds = { viewModel.setBlockAds(it) },
+                                        onSetCountryAction = { code, act -> viewModel.setCountryRoutingAction(code, act) },
+                                        onAddCustomRule = { pat, mt, act -> viewModel.addCustomRoutingRule(pat, mt, act) },
+                                        onToggleCustomRule = { viewModel.toggleCustomRoutingRule(it) },
+                                        onDeleteCustomRule = { viewModel.deleteCustomRoutingRule(it) },
+                                        onApplyAndReconnect = {
+                                            val active = connectionState
+                                            if (active is com.example.data.model.VpnConnectionState.Connected ||
+                                                active is com.example.data.model.VpnConnectionState.Connecting
+                                            ) {
+                                                runWithVpnPermission { viewModel.applyRoutingAndReconnectIfConnected() }
+                                            } else {
+                                                viewModel.applyRoutingAndReconnectIfConnected()
+                                            }
+                                        }
+                                    )
+                                }
+                                composable<RouteServiceBot> {
+                                    ServicesAndBotScreen(
+                                        copy = copy,
+                                        isRtl = copy.isRtl,
+                                        settings = settings,
+                                        serviceStatuses = serviceStatuses,
+                                        botSyncReport = botSyncReport,
+                                        isAuditingServices = isAuditingServices,
+                                        isBotSyncing = isBotSyncing,
+                                        onBack = { navController.popBackStack() },
+                                        onAuditAllServices = { viewModel.auditAllServicesAndServers() },
+                                        onRunProxyBot = { viewModel.runProxyBotAndPublish() },
+                                        onToggleAutoSync = { viewModel.setAutoSyncEnabled(it) },
+                                        onSelectSyncInterval = { viewModel.setAutoSyncIntervalHours(it) },
+                                        onToggleBotSource = { viewModel.toggleBotSource(it) },
+                                        onAddBotSource = { name, url -> viewModel.addCustomBotSource(name, url) },
+                                        onDeleteBotSource = { viewModel.deleteBotSource(it) }
                                     )
                                 }
                             }

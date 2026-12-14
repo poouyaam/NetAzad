@@ -30,41 +30,44 @@ object UniversalConfigParser {
         defaultEcosystem: SourceEcosystem = SourceEcosystem.CUSTOM,
         subscriptionId: String? = null
     ): List<VpnProfileEntity> {
-        val trimmed = rawInput.trim()
-        if (trimmed.isBlank()) return emptyList()
+        val decodedPayload = SubscriptionLinkParser.decodeSubscriptionPayload(rawInput)
+        val expandedText = decodedPayload.normalizedBody.trim()
+        if (expandedText.isBlank()) return emptyList()
 
         // 1. Check if full WireGuard / AmneziaWG .conf
-        if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
-            return listOfNotNull(parseWireGuardConf(trimmed, defaultEcosystem, subscriptionId))
+        if (expandedText.contains("[Interface]") && expandedText.contains("[Peer]")) {
+            return listOfNotNull(parseWireGuardConf(expandedText, defaultEcosystem, subscriptionId))
         }
 
         // 1b. Check if OpenVPN (.ovpn) config
-        if (trimmed.contains(Regex("""(?m)^remote\s+\S+""")) &&
-            (trimmed.contains("dev tun") || trimmed.contains("<ca>") || trimmed.contains("client"))
+        if (expandedText.contains(Regex("""(?m)^remote\s+\S+""")) &&
+            (expandedText.contains("dev tun") || expandedText.contains("<ca>") || expandedText.contains("client"))
         ) {
-            return listOfNotNull(parseOpenVpnConf(trimmed, defaultEcosystem, subscriptionId))
+            return listOfNotNull(parseOpenVpnConf(expandedText, defaultEcosystem, subscriptionId))
         }
 
-        // 2. Check if Sing-Box JSON
-        if (trimmed.startsWith("{")) {
-            val profiles = parseSingBoxJson(trimmed, defaultEcosystem, subscriptionId)
-            if (profiles.isNotEmpty()) return profiles
+        // 2. Check if Shadowsocks SIP008 JSON or Sing-Box JSON
+        if (expandedText.startsWith("{") || expandedText.startsWith("[")) {
+            val sip008Profiles = SubscriptionLinkParser.parseShadowsocksSip008Json(
+                jsonStr = expandedText,
+                defaultEcosystem = defaultEcosystem,
+                subscriptionId = subscriptionId
+            )
+            if (sip008Profiles.isNotEmpty()) return sip008Profiles
+
+            if (expandedText.startsWith("{")) {
+                val profiles = parseSingBoxJson(expandedText, defaultEcosystem, subscriptionId)
+                if (profiles.isNotEmpty()) return profiles
+            }
         }
 
-        // 3. Decode Base64 subscription payload if not already containing URI schemes
-        val expandedText = if (!trimmed.contains("://") && !trimmed.contains("proxies:")) {
-            tryDecodeBase64Utf8(trimmed) ?: trimmed
-        } else {
-            trimmed
-        }
-
-        // 4. Check Clash YAML proxies block (Hiddify / ClashMeta)
+        // 3. Check Clash YAML proxies block (Hiddify / ClashMeta)
         if (expandedText.contains("proxies:") && expandedText.contains("server:")) {
             val clashProfiles = parseClashYamlProxies(expandedText, subscriptionId)
             if (clashProfiles.isNotEmpty()) return clashProfiles
         }
 
-        // 5. Line-by-line URI parsing (vless, vmess, trojan, ss, hy2, tuic, vpn)
+        // 4. Line-by-line URI parsing (vless, vmess, trojan, ss, hy2, tuic, vpn)
         val lines = expandedText.lines()
             .map { it.trim() }
             .filter { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("//") }
@@ -847,21 +850,8 @@ object UniversalConfigParser {
         }
     }
 
-    private fun tryDecodeBase64Utf8(input: String): String? {
-        val clean = input.trim().replace("\n", "").replace("\r", "")
-        if (clean.length < 8) return null
-        return runCatching {
-            val normalized = clean.replace('-', '+').replace('_', '/')
-            val padded = when (normalized.length % 4) {
-                2 -> "$normalized=="
-                3 -> "$normalized="
-                else -> normalized
-            }
-            val bytes = Base64.decode(padded, Base64.DEFAULT)
-            val text = bytes.toString(Charsets.UTF_8)
-            if (text.any { it.code < 9 || (it.code in 14..31) }) null else text
-        }.getOrNull()
-    }
+    private fun tryDecodeBase64Utf8(input: String): String? =
+        SubscriptionLinkParser.tryDecodeBase64Utf8(input)
 
     private fun decodeFragment(fragment: String?): String {
         if (fragment.isNullOrBlank()) return ""

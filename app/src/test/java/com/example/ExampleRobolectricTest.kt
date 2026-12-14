@@ -1,22 +1,38 @@
 package com.example
 
 import android.content.Context
+import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.network.NetworkSpeedAndReachabilityTester
+import com.example.core.network.UpstreamProxyBotAndMonitor
 import com.example.core.parser.AmneziaCodec
 import com.example.core.parser.SingBoxConfigBuilder
+import com.example.core.parser.SubscriptionLinkParser
 import com.example.core.parser.UniversalConfigParser
 import com.example.data.local.UserSettings
+import com.example.data.local.VpnProfileEntity
+import com.example.data.model.AdvancedRoutingConfig
+import com.example.data.model.CustomRoutingRule
+import com.example.data.model.RoutingRuleAction
+import com.example.data.model.RoutingRuleMatchType
 import com.example.data.model.SourceEcosystem
 import com.example.data.model.TunnelEngineType
 import com.example.data.model.VpnGateNode
 import com.example.data.model.VpnProtocol
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -208,5 +224,238 @@ class ExampleRobolectricTest {
     assertEquals("NL-Hy2", hy2.name)
     assertEquals(VpnProtocol.HYSTERIA2, hy2.protocolEnum())
     assertEquals(8443, hy2.serverPort)
+  }
+
+  @Test
+  fun `parse subscription deep links for sub ssconf hiddify and sing-box`() {
+    val subTarget = "https://panel.example.com/sub/token123"
+    val subB64 = Base64.encodeToString(subTarget.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    val subLink = SubscriptionLinkParser.parseSubscriptionLink("sub://$subB64#MyPanel")
+    assertNotNull(subLink)
+    assertEquals(subTarget, subLink!!.normalizedUrl)
+    assertEquals("MyPanel", subLink.suggestedName)
+
+    val ssconf = SubscriptionLinkParser.parseSubscriptionLink("ssconf://edge.example.com/outline.json#OutlineSS")
+    assertNotNull(ssconf)
+    assertEquals("https://edge.example.com/outline.json", ssconf!!.normalizedUrl)
+    assertEquals("OutlineSS", ssconf.suggestedName)
+
+    val hiddify = SubscriptionLinkParser.parseSubscriptionLink("hiddify://import/https%3A%2F%2Fsub.example.com%2Fhiddify#HiddifyMain")
+    assertNotNull(hiddify)
+    assertEquals("https://sub.example.com/hiddify", hiddify!!.normalizedUrl)
+
+    val singBox = SubscriptionLinkParser.parseSubscriptionLink("sing-box://import-remote-profile?url=https%3A%2F%2Fsb.example.com%2Fcfg.json&name=SB%20Node")
+    assertNotNull(singBox)
+    assertEquals("https://sb.example.com/cfg.json", singBox!!.normalizedUrl)
+    assertEquals("SB Node", singBox.suggestedName)
+  }
+
+  @Test
+  fun `decode base64 shadowsocks server list with metadata header comments`() {
+    val ss1 = UniversalConfigParser.buildAdityaShadowsocksUri(
+      domain = "ss1.example.com",
+      port = 443,
+      password = "p1",
+      label = "SS-Edge-1"
+    )
+    val ss2 = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@203.0.113.20:8388#SS-Direct-2"
+    val b64Payload = SubscriptionLinkParser.encodeServerListToBase64(listOf(ss1, ss2))
+    val titleB64 = Base64.encodeToString("AzadSub".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+    val fullSubBody = """
+      #profile-title: base64:$titleB64
+      #profile-web-page-url: https://example.com
+      #subscription-userinfo: upload=1024; download=2048; total=1048576; expire=1900000000
+      $b64Payload
+    """.trimIndent()
+
+    val decoded = SubscriptionLinkParser.decodeSubscriptionPayload(fullSubBody)
+    assertEquals("AzadSub", decoded.profileTitle)
+    assertEquals(1024L, decoded.uploadBytes)
+    assertEquals(2048L, decoded.downloadBytes)
+    assertEquals(1048576L, decoded.totalBytes)
+    assertEquals(1900000000L, decoded.expireEpochSec)
+    assertTrue(decoded.wasBase64Decoded)
+
+    val profiles = UniversalConfigParser.parseBatch(fullSubBody)
+    assertEquals(2, profiles.size)
+    assertEquals(VpnProtocol.SHADOWSOCKS, profiles[0].protocolEnum())
+    assertEquals("ss1.example.com", profiles[0].serverAddress)
+    assertEquals("203.0.113.20", profiles[1].serverAddress)
+    assertEquals(8388, profiles[1].serverPort)
+  }
+
+  @Test
+  fun `decode base64 sing-box json and sip008 shadowsocks json server lists`() {
+    val singBoxJson = """
+      {
+        "outbounds": [
+          {
+            "type": "vless",
+            "tag": "SB-DE",
+            "server": "198.51.100.77",
+            "server_port": 443,
+            "uuid": "11111111-2222-3333-4444-555555555555",
+            "tls": { "enabled": true, "server_name": "cdn.example.net" }
+          },
+          {
+            "type": "shadowsocks",
+            "tag": "SB-SS",
+            "server": "198.51.100.88",
+            "server_port": 8443,
+            "method": "2022-blake3-aes-128-gcm",
+            "password": "key"
+          }
+        ]
+      }
+    """.trimIndent()
+    val b64SingBox = Base64.encodeToString(singBoxJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    val sbProfiles = UniversalConfigParser.parseBatch(b64SingBox)
+    assertEquals(2, sbProfiles.size)
+    assertEquals(VpnProtocol.VLESS, sbProfiles[0].protocolEnum())
+    assertEquals("198.51.100.77", sbProfiles[0].serverAddress)
+    assertEquals(VpnProtocol.SHADOWSOCKS, sbProfiles[1].protocolEnum())
+    assertEquals("198.51.100.88", sbProfiles[1].serverAddress)
+
+    val sip008Json = """
+      {
+        "version": 1,
+        "servers": [
+          {
+            "id": "outline-1",
+            "remarks": "Outline NL",
+            "server": "192.0.2.50",
+            "server_port": 9000,
+            "password": "secret",
+            "method": "chacha20-ietf-poly1305",
+            "plugin": "v2ray-plugin",
+            "plugin_opts": "mode=websocket;tls;host=nl.example.com"
+          }
+        ]
+      }
+    """.trimIndent()
+    val b64Sip008 = Base64.encodeToString(sip008Json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    val ssProfiles = UniversalConfigParser.parseBatch(b64Sip008)
+    assertEquals(1, ssProfiles.size)
+    assertEquals("Outline NL", ssProfiles[0].name)
+    assertEquals(VpnProtocol.SHADOWSOCKS, ssProfiles[0].protocolEnum())
+    assertEquals("192.0.2.50", ssProfiles[0].serverAddress)
+    assertEquals(9000, ssProfiles[0].serverPort)
+    assertTrue(ssProfiles[0].singBoxOutboundJson!!.contains("v2ray-plugin"))
+  }
+
+  @Test
+  fun `benchmarkServer measures loopback tcp latency and respects socks proxy config`() {
+    val tester = NetworkSpeedAndReachabilityTester()
+    val socksClient = tester.buildTunnelHttpClient(socksProxyPort = 10808)
+    assertEquals(Proxy.Type.SOCKS, socksClient.proxy?.type())
+    val socksAddr = socksClient.proxy?.address() as InetSocketAddress
+    assertEquals(10808, socksAddr.port)
+
+    val directTunClient = tester.buildTunnelHttpClient(socksProxyPort = null)
+    assertNull(directTunClient.proxy)
+
+    val serverSocket = ServerSocket(0)
+    val port = serverSocket.localPort
+    val acceptThread = thread(isDaemon = true) {
+      repeat(3) {
+        runCatching { serverSocket.accept().close() }
+      }
+    }
+
+    val reachableProfile = VpnProfileEntity(
+      id = "local_tcp_test",
+      name = "Loopback Benchmark",
+      protocol = VpnProtocol.VLESS.name,
+      sourceEcosystem = SourceEcosystem.CUSTOM.name,
+      serverAddress = "127.0.0.1",
+      serverPort = port,
+      countryCode = "UN",
+      rawUriOrConfig = "vless://test"
+    )
+    val bench = runBlocking { tester.benchmarkServer(reachableProfile) }
+    assertTrue(bench.reachable)
+    assertNotNull(bench.tcpLatencyMs)
+    assertTrue(bench.tcpLatencyMs!! >= 1)
+
+    serverSocket.close()
+    acceptThread.join(1000L)
+
+    val unreachableBench = runBlocking { tester.benchmarkServer(reachableProfile) }
+    assertFalse(unreachableBench.reachable)
+    assertNull(unreachableBench.tcpLatencyMs)
+  }
+
+  @Test
+  fun `advanced routing config generates bypass lan, ad block, country direct rules, custom rules, and split dns`() {
+    val uri = "vless://b831381d-6324-4d53-ad4f-8cda98b30811@1.2.3.4:443?security=tls&sni=cdn.example.com#RoutingTest"
+    val outboundJson = UniversalConfigParser.parseBatch(uri).first().singBoxOutboundJson!!
+    val advConfig = AdvancedRoutingConfig(
+      defaultAction = RoutingRuleAction.PROXY,
+      bypassLan = true,
+      blockAdsAndTrackers = true,
+      countryActions = mapOf("IR" to RoutingRuleAction.DIRECT, "CN" to RoutingRuleAction.PROXY),
+      customRules = listOf(
+        CustomRoutingRule("r1", ".custom-direct.ir", RoutingRuleMatchType.DOMAIN_SUFFIX, RoutingRuleAction.DIRECT),
+        CustomRoutingRule("r2", "bankkeyword", RoutingRuleMatchType.DOMAIN_KEYWORD, RoutingRuleAction.PROXY),
+        CustomRoutingRule("r3", "203.0.113.99", RoutingRuleMatchType.IP_CIDR, RoutingRuleAction.BLOCK)
+      )
+    )
+    val fullConfig = SingBoxConfigBuilder.buildFullSingBoxConfig(
+      outboundJson = outboundJson,
+      settings = UserSettings(advancedRouting = advConfig)
+    )
+
+    assertTrue(fullConfig.contains("\"ip_is_private\": true"))
+    assertTrue(fullConfig.contains(".doubleclick.net"))
+    assertTrue(fullConfig.contains("\"action\": \"reject\""))
+    assertTrue(fullConfig.contains(".custom-direct.ir"))
+    assertTrue(fullConfig.contains("\"domain_keyword\""))
+    assertTrue(fullConfig.contains("bankkeyword"))
+    assertTrue(fullConfig.contains("203.0.113.99/32"))
+    assertTrue(fullConfig.contains(".shaparak.ir"))
+    assertTrue(fullConfig.contains("\"server\": \"local-dns\""))
+    assertTrue(fullConfig.contains("\"server\": \"remote-dns\""))
+    assertTrue(fullConfig.contains("\"final\": \"proxy\""))
+  }
+
+  @Test
+  fun `amnezia lan bypass rewrites AllowedIPs 0_0_0_0_0 while preserving ipv6`() {
+    val conf = """
+      [Interface]
+      PrivateKey = AAA=
+      [Peer]
+      PublicKey = BBB=
+      Endpoint = 1.1.1.1:2408
+      AllowedIPs = 0.0.0.0/0, ::/0
+    """.trimIndent()
+    val updated = AmneziaCodec.applyLanBypassAllowedIps(conf, bypassLan = true)
+    assertFalse(updated.contains("0.0.0.0/0"))
+    assertTrue(updated.contains("0.0.0.0/5"))
+    assertTrue(updated.contains("::/0"))
+
+    val unchanged = AmneziaCodec.applyLanBypassAllowedIps(conf, bypassLan = false)
+    assertEquals(conf, unchanged)
+  }
+
+  @Test
+  fun `upstream proxy bot deduplicates candidates, balances protocols, and resolves github repo urls`() {
+    val profiles = listOf(
+      VpnProfileEntity(id = "1", name = "A", protocol = VpnProtocol.VLESS.name, sourceEcosystem = SourceEcosystem.HIDDIFY.name, serverAddress = "1.1.1.1", serverPort = 443, countryCode = "DE", rawUriOrConfig = "raw1"),
+      VpnProfileEntity(id = "2", name = "A-dup", protocol = VpnProtocol.VLESS.name, sourceEcosystem = SourceEcosystem.MAHSANG.name, serverAddress = "1.1.1.1", serverPort = 443, countryCode = "DE", rawUriOrConfig = "raw2"),
+      VpnProfileEntity(id = "3", name = "B", protocol = VpnProtocol.TROJAN.name, sourceEcosystem = SourceEcosystem.HIDDIFY.name, serverAddress = "2.2.2.2", serverPort = 443, countryCode = "NL", rawUriOrConfig = "raw3"),
+      VpnProfileEntity(id = "4", name = "C", protocol = VpnProtocol.SHADOWSOCKS.name, sourceEcosystem = SourceEcosystem.ADITYA_SS.name, serverAddress = "3.3.3.3", serverPort = 8388, countryCode = "US", rawUriOrConfig = "raw4")
+    )
+    val deduped = UpstreamProxyBotAndMonitor.deduplicateCandidates(profiles)
+    assertEquals(3, deduped.size)
+
+    val balanced = UpstreamProxyBotAndMonitor.selectBalancedCandidatePool(deduped, limit = 2)
+    assertEquals(2, balanced.size)
+    assertEquals(VpnProtocol.VLESS.name, balanced[0].protocol)
+    assertEquals(VpnProtocol.TROJAN.name, balanced[1].protocol)
+
+    val rawUrls = UpstreamProxyBotAndMonitor.resolveCandidateRawUrls("https://github.com/mahdibland/V2RayAggregator")
+    assertTrue(rawUrls.any { it.contains("raw.githubusercontent.com/mahdibland/V2RayAggregator/main/sub/sub_merge.txt") })
+    assertTrue(rawUrls.any { it.contains("raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt") })
   }
 }

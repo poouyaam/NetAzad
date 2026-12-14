@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VpnKey
@@ -78,9 +79,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.parser.SubscriptionLinkParser
 import com.example.core.parser.UniversalConfigParser
 import com.example.data.local.SubscriptionEntity
 import com.example.data.local.VpnProfileEntity
+import com.example.data.model.ServerBenchmarkResult
 import com.example.data.model.SourceEcosystem
 import com.example.data.model.VpnProtocol
 import com.example.ui.AppCopy
@@ -110,7 +113,9 @@ fun ServersScreen(
     onTestSingleLatency: (VpnProfileEntity) -> Unit,
     onToggleFavorite: (VpnProfileEntity) -> Unit,
     onDeleteProfile: (VpnProfileEntity) -> Unit,
-    onRegisterWarp: () -> Unit
+    onRegisterWarp: () -> Unit,
+    serverBenchmarks: Map<String, ServerBenchmarkResult> = emptyMap(),
+    onOpenServicesBot: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedFilter by remember { mutableStateOf<SourceEcosystem?>(null) }
@@ -201,6 +206,14 @@ fun ServersScreen(
                         Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(copy.adityaBuilderTitle)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenServicesBot,
+                        modifier = Modifier.testTag("servers_open_bot_button")
+                    ) {
+                        Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(18.dp), tint = AzadEmerald)
+                        Spacer(Modifier.width(4.dp))
+                        Text(copy.openServicesBotLabel)
                     }
                 }
             }
@@ -391,6 +404,7 @@ fun ServersScreen(
                             }
 
                             Column(horizontalAlignment = Alignment.End) {
+                                val bench = serverBenchmarks[profile.id]
                                 Text(
                                     text = latencyText,
                                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -400,6 +414,14 @@ fun ServersScreen(
                                         .clickable { onTestSingleLatency(profile) }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
+                                bench?.tlsLatencyMs?.let { tlsMs ->
+                                    Text(
+                                        text = "TLS ${tlsMs}ms",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = AzadCyan,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    )
+                                }
                                 Row {
                                     IconButton(onClick = { onToggleFavorite(profile) }, modifier = Modifier.size(36.dp)) {
                                         Icon(
@@ -445,7 +467,7 @@ fun ServersScreen(
                     OutlinedTextField(
                         value = rawText,
                         onValueChange = { rawText = it },
-                        label = { Text("vless://, vmess://, trojan://, ss://, hy2://, tuic://, vpn://, .conf, JSON") },
+                        label = { Text("vless://, ss://, Base64, sub://, ssconf://, Sing-Box JSON, .conf") },
                         minLines = 4,
                         maxLines = 7,
                         modifier = Modifier.fillMaxWidth().testTag("import_config_input")
@@ -508,7 +530,7 @@ fun ServersScreen(
                     OutlinedTextField(
                         value = subUrl,
                         onValueChange = { subUrl = it },
-                        label = { Text("https://...") },
+                        label = { Text("https://, sub://, ssconf://, sing-box://, hiddify://") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("subscription_url_input")
                     )
@@ -529,7 +551,7 @@ fun ServersScreen(
                         onAddSubscription(subName, subUrl, subEco)
                         showSubDialog = false
                     },
-                    enabled = subUrl.startsWith("http"),
+                    enabled = SubscriptionLinkParser.isSupportedSubscriptionLink(subUrl),
                     modifier = Modifier.testTag("subscription_save_button")
                 ) {
                     Text(copy.save)

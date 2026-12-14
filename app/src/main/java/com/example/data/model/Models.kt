@@ -190,3 +190,194 @@ data class EgressIpInfo(
     val isp: String?,
     val city: String?
 )
+
+enum class VerificationOverallStatus {
+    CHECKING,
+    VERIFIED_UNFILTERED,
+    PARTIAL_ACCESS,
+    FAILED
+}
+
+data class VerificationCheckItem(
+    val id: String,
+    val labelEn: String,
+    val labelFa: String,
+    val passed: Boolean,
+    val latencyMs: Long? = null,
+    val detail: String = ""
+)
+
+data class ConnectionVerificationReport(
+    val status: VerificationOverallStatus,
+    val tunnelLatencyMs: Long? = null,
+    val downloadMbps: Double? = null,
+    val egressIp: String? = null,
+    val egressCountry: String? = null,
+    val egressIsp: String? = null,
+    val checks: List<VerificationCheckItem> = emptyList(),
+    val summaryMessage: String = "",
+    val verifiedAtMs: Long = System.currentTimeMillis()
+)
+
+data class SpeedTestResult(
+    val latencyMs: Long? = null,
+    val downloadMbps: Double? = null,
+    val downloadKbps: Double? = null,
+    val bytesDownloaded: Long = 0L,
+    val durationMs: Long = 0L,
+    val endpointHost: String = "",
+    val viaVpnTunnel: Boolean = true,
+    val errorMessage: String? = null,
+    val testedAtMs: Long = System.currentTimeMillis()
+)
+
+data class ServerBenchmarkResult(
+    val profileId: String,
+    val tcpLatencyMs: Int? = null,
+    val tlsLatencyMs: Int? = null,
+    val reachable: Boolean = false,
+    val checkedAtMs: Long = System.currentTimeMillis()
+)
+
+@kotlinx.serialization.Serializable
+enum class RoutingRuleAction {
+    DIRECT,
+    PROXY,
+    BLOCK
+}
+
+@kotlinx.serialization.Serializable
+enum class RoutingRuleMatchType(val labelEn: String, val labelFa: String) {
+    DOMAIN_SUFFIX("Domain Suffix", "پسوند دامنه"),
+    DOMAIN_KEYWORD("Domain Keyword", "کلمه کلیدی دامنه"),
+    IP_CIDR("IP / CIDR Range", "رنج IP / CIDR")
+}
+
+@kotlinx.serialization.Serializable
+data class CustomRoutingRule(
+    val id: String,
+    val pattern: String,
+    val matchType: RoutingRuleMatchType,
+    val action: RoutingRuleAction,
+    val enabled: Boolean = true
+)
+
+enum class CountryBypassPreset(
+    val code: String,
+    val flagEmoji: String,
+    val nameEn: String,
+    val nameFa: String,
+    val domainSuffixes: List<String>,
+    val cidrBlocks: List<String>
+) {
+    IR(
+        code = "IR",
+        flagEmoji = "\uD83C\uDDEE\uD83C\uDDF7",
+        nameEn = "Iran (.ir & local banking)",
+        nameFa = "ایران (.ir و سرویس‌های داخلی)",
+        domainSuffixes = listOf(
+            ".ir", ".shaparak.ir", ".bmi.ir", ".bankmellat.ir",
+            ".digikala.com", ".snapp.ir", ".aparat.com", ".divar.ir"
+        ),
+        cidrBlocks = listOf(
+            "2.144.0.0/14", "5.52.0.0/14", "5.112.0.0/12", "5.160.0.0/13",
+            "31.2.128.0/17", "37.98.0.0/15", "37.254.0.0/15", "46.32.0.0/16",
+            "78.38.0.0/15", "85.15.0.0/16", "91.98.0.0/15", "185.4.28.0/22",
+            "188.158.0.0/15", "195.146.32.0/19"
+        )
+    ),
+    CN(
+        code = "CN",
+        flagEmoji = "\uD83C\uDDE8\uD83C\uDDF3",
+        nameEn = "China (.cn)",
+        nameFa = "چین (.cn)",
+        domainSuffixes = listOf(".cn", ".qq.com", ".baidu.com", ".bilibili.com"),
+        cidrBlocks = listOf(
+            "1.0.1.0/24", "1.2.4.0/22", "14.0.0.0/8", "27.0.0.0/8",
+            "36.0.0.0/8", "42.0.0.0/8", "58.14.0.0/15", "106.0.0.0/8",
+            "110.0.0.0/7", "112.0.0.0/5", "120.0.0.0/6", "223.0.0.0/8"
+        )
+    ),
+    RU(
+        code = "RU",
+        flagEmoji = "\uD83C\uDDF7\uD83C\uDDFA",
+        nameEn = "Russia (.ru / .su)",
+        nameFa = "روسیه (.ru / .su)",
+        domainSuffixes = listOf(".ru", ".su", ".yandex.ru", ".vk.com"),
+        cidrBlocks = listOf(
+            "5.18.0.0/16", "31.173.0.0/16", "77.88.0.0/18",
+            "87.250.224.0/19", "95.108.128.0/17", "178.154.128.0/17"
+        )
+    ),
+    TR(
+        code = "TR",
+        flagEmoji = "\uD83C\uDDF9\uD83C\uDDF7",
+        nameEn = "Turkey (.tr)",
+        nameFa = "ترکیه (.tr)",
+        domainSuffixes = listOf(".tr", ".com.tr", ".gov.tr"),
+        cidrBlocks = listOf("78.160.0.0/11", "85.96.0.0/12", "88.224.0.0/11", "176.232.0.0/13")
+    ),
+    AE(
+        code = "AE",
+        flagEmoji = "\uD83C\uDDE6\uD83C\uDDEA",
+        nameEn = "UAE (.ae)",
+        nameFa = "امارات (.ae)",
+        domainSuffixes = listOf(".ae", ".co.ae", ".gov.ae"),
+        cidrBlocks = listOf("2.48.0.0/14", "5.30.0.0/15", "94.56.0.0/14", "195.229.0.0/16")
+    )
+}
+
+@kotlinx.serialization.Serializable
+data class AdvancedRoutingConfig(
+    val defaultAction: RoutingRuleAction = RoutingRuleAction.PROXY,
+    val bypassLan: Boolean = true,
+    val blockAdsAndTrackers: Boolean = false,
+    val countryActions: Map<String, RoutingRuleAction> = emptyMap(),
+    val customRules: List<CustomRoutingRule> = emptyList()
+)
+
+enum class ServiceHealthStatus {
+    HEALTHY,
+    DEGRADED,
+    OFFLINE,
+    CHECKING,
+    UNKNOWN
+}
+
+data class ManagedServiceStatus(
+    val id: String,
+    val nameEn: String,
+    val nameFa: String,
+    val endpoint: String,
+    val status: ServiceHealthStatus,
+    val latencyMs: Int? = null,
+    val detailEn: String,
+    val detailFa: String,
+    val lastCheckedAtMs: Long = System.currentTimeMillis()
+)
+
+@kotlinx.serialization.Serializable
+data class BotRepoSource(
+    val id: String,
+    val name: String,
+    val repoSlug: String,
+    val rawUrl: String,
+    val ecosystemName: String = SourceEcosystem.HIDDIFY.name,
+    val enabled: Boolean = true,
+    val isCustom: Boolean = false
+)
+
+data class BotSyncReport(
+    val fetchedCount: Int,
+    val uniqueCandidates: Int,
+    val verifiedPublishedCount: Int,
+    val removedOfflineCount: Int,
+    val auditedServersCount: Int,
+    val healthyServersCount: Int,
+    val activeSources: Int,
+    val totalSources: Int,
+    val durationMs: Long,
+    val syncedAtMs: Long = System.currentTimeMillis(),
+    val errorSummary: String? = null
+)
+

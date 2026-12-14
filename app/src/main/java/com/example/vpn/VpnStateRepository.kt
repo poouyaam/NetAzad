@@ -99,13 +99,17 @@ class VpnStateRepository(private val appContext: Context) {
             origin = origin
         )
 
+        val bypassLan = settings.advancedRouting.bypassLan ||
+            settings.routingMode != com.example.data.model.RoutingMode.ALL_TRAFFIC
+
         when (engine) {
             TunnelEngineType.AMNEZIA_WG -> {
                 val baseConf = profile.awgConfigText ?: profile.rawUriOrConfig
-                val finalConf = when {
+                val obfsConf = when {
                     method == ConnectionMethod.AMNEZIA_WG_OBFS -> AmneziaCodec.applyAmneziaObfuscation(baseConf)
                     else -> baseConf
                 }
+                val finalConf = AmneziaCodec.applyLanBypassAllowedIps(obfsConf, bypassLan)
                 appendLog("Starting AmneziaWG [${origin.name}] for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
                 amneziaManager.startTunnel(profile, finalConf, newAttemptId, origin)
             }
@@ -115,6 +119,16 @@ class VpnStateRepository(private val appContext: Context) {
                     val err = "Profile ${profile.name} missing OpenVPN configuration"
                     _connectionState.value = VpnConnectionState.Error(err)
                     throw IllegalStateException(err)
+                }
+                val bypassCidrs = ArrayList<String>().apply {
+                    settings.advancedRouting.customRules
+                        .filter { it.enabled && it.action == com.example.data.model.RoutingRuleAction.DIRECT && it.matchType == com.example.data.model.RoutingRuleMatchType.IP_CIDR }
+                        .forEach { add(it.pattern.trim()) }
+                    com.example.data.model.CountryBypassPreset.entries.forEach { preset ->
+                        if (settings.advancedRouting.countryActions[preset.code] == com.example.data.model.RoutingRuleAction.DIRECT) {
+                            addAll(preset.cidrBlocks)
+                        }
+                    }
                 }
                 appendLog("Starting OpenVPN3 (SoftEther) [${origin.name}] for ${profile.name} (${profile.serverAddress}:${profile.serverPort})")
                 val intent = Intent(appContext, AzadOpenVpnService::class.java).apply {
@@ -126,7 +140,8 @@ class VpnStateRepository(private val appContext: Context) {
                     putExtra(AzadOpenVpnService.EXTRA_PROTOCOL_LABEL, proto.displayName)
                     putExtra(AzadOpenVpnService.EXTRA_OVPN_CONFIG, ovpnConf)
                     putExtra(AzadOpenVpnService.EXTRA_MTU, settings.mtu)
-                    putExtra(AzadOpenVpnService.EXTRA_BYPASS_LAN, settings.routingMode != com.example.data.model.RoutingMode.ALL_TRAFFIC)
+                    putExtra(AzadOpenVpnService.EXTRA_BYPASS_LAN, bypassLan)
+                    putStringArrayListExtra(AzadOpenVpnService.EXTRA_CUSTOM_BYPASS_CIDRS, bypassCidrs)
                 }
                 ContextCompat.startForegroundService(appContext, intent)
             }

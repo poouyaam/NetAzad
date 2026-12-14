@@ -1,7 +1,10 @@
 package com.example.core.parser
 
 import com.example.data.local.UserSettings
+import com.example.data.model.CountryBypassPreset
 import com.example.data.model.RoutingMode
+import com.example.data.model.RoutingRuleAction
+import com.example.data.model.RoutingRuleMatchType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +27,16 @@ object SingBoxConfigBuilder {
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    private val AD_TRACKER_SUFFIXES = listOf(
+        ".doubleclick.net",
+        ".googlesyndication.com",
+        ".googleadservices.com",
+        ".adservice.google.com",
+        ".app-measurement.com",
+        ".ads.yahoo.com",
+        ".analytics.tiktok.com"
+    )
 
     fun buildFullSingBoxConfig(
         outboundJson: String,
@@ -56,27 +69,111 @@ object SingBoxConfigBuilder {
         val dohHost = dohUri?.host ?: "1.1.1.1"
         val dohPath = dohUri?.path?.takeIf { it.isNotBlank() } ?: "/dns-query"
 
+        val adv = settings.advancedRouting
+        val effectiveBypassLan = adv.bypassLan ||
+            settings.routingMode == RoutingMode.BYPASS_LAN ||
+            settings.routingMode == RoutingMode.BYPASS_LAN_AND_IR
+
+        val effectiveCountryActions = adv.countryActions.toMutableMap()
+        if (settings.routingMode == RoutingMode.BYPASS_LAN_AND_IR && !effectiveCountryActions.containsKey("IR")) {
+            effectiveCountryActions["IR"] = RoutingRuleAction.DIRECT
+        }
+
+        val directDnsSuffixes = mutableSetOf<String>()
+        val proxyDnsSuffixes = mutableSetOf<String>()
+        val blockDnsSuffixes = mutableSetOf<String>()
+
+        if (adv.blockAdsAndTrackers) {
+            blockDnsSuffixes.addAll(AD_TRACKER_SUFFIXES)
+        }
+
         val routeRules = buildJsonArray {
             add(buildJsonObject { put("action", "sniff") })
             add(buildJsonObject {
                 put("protocol", "dns")
                 put("action", "hijack-dns")
             })
-            if (settings.routingMode == RoutingMode.BYPASS_LAN || settings.routingMode == RoutingMode.BYPASS_LAN_AND_IR) {
+
+            if (adv.blockAdsAndTrackers) {
+                add(buildJsonObject {
+                    put("domain_suffix", buildJsonArray {
+                        AD_TRACKER_SUFFIXES.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("action", "reject")
+                })
+            }
+
+            if (effectiveBypassLan) {
                 add(buildJsonObject {
                     put("ip_is_private", true)
                     put("outbound", "direct")
                 })
             }
-            if (settings.routingMode == RoutingMode.BYPASS_LAN_AND_IR) {
+
+            // Custom rules take precedence over broad country blocks
+            adv.customRules.filter { it.enabled && it.pattern.isNotBlank() }.forEach { rule ->
+                val pattern = rule.pattern.trim()
                 add(buildJsonObject {
-                    put("domain_suffix", buildJsonArray {
-                        add(JsonPrimitive(".ir"))
-                    })
-                    put("outbound", "direct")
+                    when (rule.matchType) {
+                        RoutingRuleMatchType.DOMAIN_SUFFIX -> {
+                            put("domain_suffix", buildJsonArray { add(JsonPrimitive(pattern)) })
+                            when (rule.action) {
+                                RoutingRuleAction.DIRECT -> directDnsSuffixes.add(pattern)
+                                RoutingRuleAction.PROXY -> proxyDnsSuffixes.add(pattern)
+                                RoutingRuleAction.BLOCK -> blockDnsSuffixes.add(pattern)
+                            }
+                        }
+                        RoutingRuleMatchType.DOMAIN_KEYWORD -> {
+                            put("domain_keyword", buildJsonArray { add(JsonPrimitive(pattern)) })
+                        }
+                        RoutingRuleMatchType.IP_CIDR -> {
+                            val normalizedCidr = if (pattern.contains("/")) pattern else "$pattern/32"
+                            put("ip_cidr", buildJsonArray { add(JsonPrimitive(normalizedCidr)) })
+                        }
+                    }
+                    when (rule.action) {
+                        RoutingRuleAction.BLOCK -> put("action", "reject")
+                        RoutingRuleAction.DIRECT -> put("outbound", "direct")
+                        RoutingRuleAction.PROXY -> put("outbound", "proxy")
+                    }
                 })
             }
+
+            // Country-level Direct vs Proxy rules
+            CountryBypassPreset.entries.forEach { preset ->
+                val action = effectiveCountryActions[preset.code] ?: return@forEach
+                val targetOutbound = when (action) {
+                    RoutingRuleAction.DIRECT -> "direct"
+                    RoutingRuleAction.PROXY -> "proxy"
+                    RoutingRuleAction.BLOCK -> null
+                }
+                if (preset.domainSuffixes.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("domain_suffix", buildJsonArray {
+                            preset.domainSuffixes.forEach { suffix ->
+                                add(JsonPrimitive(suffix))
+                                when (action) {
+                                    RoutingRuleAction.DIRECT -> directDnsSuffixes.add(suffix)
+                                    RoutingRuleAction.PROXY -> proxyDnsSuffixes.add(suffix)
+                                    RoutingRuleAction.BLOCK -> blockDnsSuffixes.add(suffix)
+                                }
+                            }
+                        })
+                        if (targetOutbound == null) put("action", "reject") else put("outbound", targetOutbound)
+                    })
+                }
+                if (preset.cidrBlocks.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("ip_cidr", buildJsonArray {
+                            preset.cidrBlocks.forEach { add(JsonPrimitive(it)) }
+                        })
+                        if (targetOutbound == null) put("action", "reject") else put("outbound", targetOutbound)
+                    })
+                }
+            }
         }
+
+        val finalRouteOutbound = if (adv.defaultAction == RoutingRuleAction.DIRECT) "direct" else "proxy"
 
         val fullConfig = buildJsonObject {
             put("log", buildJsonObject {
@@ -99,14 +196,32 @@ object SingBoxConfigBuilder {
                     })
                 })
                 put("rules", buildJsonArray {
-                    if (settings.routingMode == RoutingMode.BYPASS_LAN_AND_IR) {
+                    if (blockDnsSuffixes.isNotEmpty()) {
                         add(buildJsonObject {
-                            put("domain_suffix", buildJsonArray { add(JsonPrimitive(".ir")) })
+                            put("domain_suffix", buildJsonArray {
+                                blockDnsSuffixes.forEach { add(JsonPrimitive(it)) }
+                            })
+                            put("action", "reject")
+                        })
+                    }
+                    if (directDnsSuffixes.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("domain_suffix", buildJsonArray {
+                                directDnsSuffixes.forEach { add(JsonPrimitive(it)) }
+                            })
                             put("server", "local-dns")
                         })
                     }
+                    if (proxyDnsSuffixes.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("domain_suffix", buildJsonArray {
+                                proxyDnsSuffixes.forEach { add(JsonPrimitive(it)) }
+                            })
+                            put("server", "remote-dns")
+                        })
+                    }
                 })
-                put("final", "remote-dns")
+                put("final", if (adv.defaultAction == RoutingRuleAction.DIRECT) "local-dns" else "remote-dns")
                 put("strategy", "prefer_ipv4")
                 put("independent_cache", true)
             })
@@ -143,7 +258,7 @@ object SingBoxConfigBuilder {
                 put("auto_detect_interface", true)
                 put("default_domain_resolver", "local-dns")
                 put("rules", routeRules)
-                put("final", "proxy")
+                put("final", finalRouteOutbound)
             })
         }
 

@@ -25,7 +25,11 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,10 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.data.local.UserSettings
+import com.example.data.model.ConnectionVerificationReport
 import com.example.data.model.DiagnosticResult
 import com.example.data.model.RoutingMode
+import com.example.data.model.SpeedTestResult
+import com.example.data.model.VpnConnectionState
 import com.example.data.model.WarpScanResult
 import com.example.ui.AppCopy
+import com.example.ui.components.ConnectionVerificationCard
 import com.example.ui.copyForLanguage
 import com.example.ui.theme.AzadAmber
 import com.example.ui.theme.AzadCoral
@@ -81,7 +90,16 @@ fun ToolsScreen(
     onSelectMtu: (Int) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleLanguage: () -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    speedTestResult: SpeedTestResult? = null,
+    isRunningSpeedTest: Boolean = false,
+    connectionState: VpnConnectionState = VpnConnectionState.Disconnected,
+    verificationReport: ConnectionVerificationReport? = null,
+    isVerifyingConnection: Boolean = false,
+    onRunSpeedTest: () -> Unit = {},
+    onVerifyConnection: () -> Unit = {},
+    onOpenRoutingRules: () -> Unit = {},
+    onOpenServicesBot: () -> Unit = {}
 ) {
     var targetHost by remember { mutableStateOf("cloudflare.com") }
     var targetPort by remember { mutableStateOf("443") }
@@ -93,7 +111,8 @@ fun ToolsScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 840.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .testTag("tools_lazy_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -103,6 +122,113 @@ fun ToolsScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            if (connectionState is VpnConnectionState.Connected && verificationReport != null) {
+                item {
+                    ConnectionVerificationCard(
+                        copy = copy,
+                        report = verificationReport,
+                        isVerifying = isVerifyingConnection,
+                        onReverify = onVerifyConnection
+                    )
+                }
+            }
+
+            // 0. Network Latency & Download Speed Benchmark
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = AzadEmerald)
+                            Text(copy.speedTestTitle, style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Button(
+                            onClick = onRunSpeedTest,
+                            enabled = !isRunningSpeedTest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("speed_test_run_button")
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            if (isRunningSpeedTest) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(copy.runSpeedTest)
+                            }
+                        }
+
+                        speedTestResult?.let { res ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("speed_test_result_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Timer, contentDescription = null, tint = AzadCyan, modifier = Modifier.size(16.dp))
+                                            Column {
+                                                Text(copy.speedLatencyLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(
+                                                    text = res.latencyMs?.let { "$it ms" } ?: "-- ms",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                    color = AzadCyan
+                                                )
+                                            }
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(copy.speedThroughputLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = res.downloadMbps?.let { String.format("%.2f Mbps", it) } ?: "-- Mbps",
+                                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = if (res.downloadMbps != null) AzadEmerald else AzadCoral
+                                            )
+                                        }
+                                    }
+                                    if (res.bytesDownloaded > 0L) {
+                                        val kbTransferred = res.bytesDownloaded / 1024L
+                                        val kbPerSec = res.downloadKbps?.let { String.format("%.0f KB/s", it) } ?: ""
+                                        Text(
+                                            text = "${res.endpointHost} • $kbTransferred KB in ${res.durationMs} ms ($kbPerSec)",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    res.errorMessage?.let { err ->
+                                        Text(
+                                            text = err,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AzadCoral
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 1. Real Host / DoH / TCP / TLS Checker (Freedom-Guard & MahsaNG style)
@@ -336,6 +462,30 @@ fun ToolsScreen(
                                 Text("Dark Theme")
                             }
                             Switch(checked = settings.darkTheme, onCheckedChange = onToggleDarkTheme)
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenRoutingRules,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_routing_rules_button")
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(copy.openRoutingRulesLabel)
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenServicesBot,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_services_bot_button")
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(18.dp), tint = AzadEmerald)
+                            Spacer(Modifier.width(8.dp))
+                            Text(copy.openServicesBotLabel)
                         }
 
                         OutlinedButton(onClick = onToggleLanguage, modifier = Modifier.fillMaxWidth()) {

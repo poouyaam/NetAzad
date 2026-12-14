@@ -59,6 +59,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
     private var mtuValue: Int = 1500
     private var requestedMtu: Int = 1420
     private var bypassLan: Boolean = false
+    private val customBypassCidrs = mutableListOf<String>()
     private var localIp: CIDRIP? = null
     private var localIpv6: String? = null
     private val dnsServers = mutableListOf<String>()
@@ -97,6 +98,8 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 activeProtocolLabel = intent.getStringExtra(EXTRA_PROTOCOL_LABEL) ?: "OpenVPN / SoftEther"
                 requestedMtu = intent.getIntExtra(EXTRA_MTU, 1420)
                 bypassLan = intent.getBooleanExtra(EXTRA_BYPASS_LAN, false)
+                customBypassCidrs.clear()
+                intent.getStringArrayListExtra(EXTRA_CUSTOM_BYPASS_CIDRS)?.let { customBypassCidrs.addAll(it) }
                 val ovpnText = intent.getStringExtra(EXTRA_OVPN_CONFIG)
                 if (ovpnText.isNullOrBlank()) {
                     isServiceRunning = false
@@ -396,8 +399,16 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
                 }
             }
             if (bypassLan) {
-                listOf("10.0.0.0" to 8, "172.16.0.0" to 12, "192.168.0.0" to 16).forEach { (net, pfx) ->
+                listOf("10.0.0.0" to 8, "172.16.0.0" to 12, "192.168.0.0" to 16, "100.64.0.0" to 10).forEach { (net, pfx) ->
                     runCatching { builder.excludeRoute(IpPrefix(InetAddress.getByName(net), pfx)) }
+                }
+            }
+            customBypassCidrs.forEach { cidr ->
+                val parts = cidr.split("/")
+                val ipStr = parts.getOrNull(0)?.trim()
+                val pfx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 32
+                if (!ipStr.isNullOrBlank()) {
+                    runCatching { builder.excludeRoute(IpPrefix(InetAddress.getByName(ipStr), pfx)) }
                 }
             }
         }
@@ -676,6 +687,7 @@ class AzadOpenVpnService : VpnService(), IOpenVPNService {
         const val EXTRA_OVPN_CONFIG = "ovpn_config"
         const val EXTRA_MTU = "mtu"
         const val EXTRA_BYPASS_LAN = "bypass_lan"
+        const val EXTRA_CUSTOM_BYPASS_CIDRS = "custom_bypass_cidrs"
         private const val CHANNEL_ID = "azadnet_vpn_channel"
         private const val NOTIF_ID = 4402
     }

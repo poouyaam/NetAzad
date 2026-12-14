@@ -1,5 +1,6 @@
 package com.example.core.network
 
+import com.example.core.parser.SubscriptionLinkParser
 import com.example.core.parser.UniversalConfigParser
 import com.example.data.local.VpnProfileEntity
 import com.example.data.model.DiagnosticResult
@@ -23,6 +24,8 @@ import javax.net.ssl.SSLSocketFactory
 
 data class FetchedSubscriptionResult(
     val profiles: List<VpnProfileEntity>,
+    val normalizedUrl: String? = null,
+    val profileTitle: String? = null,
     val uploadBytes: Long? = null,
     val downloadBytes: Long? = null,
     val totalBytes: Long? = null,
@@ -49,8 +52,12 @@ class SubscriptionFetcher(
         subscriptionId: String
     ): Result<FetchedSubscriptionResult> = withContext(Dispatchers.IO) {
         runCatching {
+            val parsedLink = SubscriptionLinkParser.parseSubscriptionLink(url)
+            val resolvedUrl = parsedLink?.normalizedUrl ?: url.trim()
+            val resolvedEco = parsedLink?.inferredEcosystem ?: ecosystem
+
             val req = Request.Builder()
-                .url(url.trim())
+                .url(resolvedUrl)
                 .header("User-Agent", "HiddifyNext/2.5.7 (android) like ClashMeta v2rayNG")
                 .build()
 
@@ -62,9 +69,18 @@ class SubscriptionFetcher(
                 val userInfoHeader = resp.header("Subscription-Userinfo")
                     ?: resp.header("subscription-userinfo")
                 val parsedQuota = parseUserInfoHeader(userInfoHeader)
+                val decodedBody = SubscriptionLinkParser.decodeSubscriptionPayload(body)
+                val headerTitle = resp.header("Profile-Title")?.let { rawHeaderTitle ->
+                    if (rawHeaderTitle.startsWith("base64:", ignoreCase = true)) {
+                        SubscriptionLinkParser.tryDecodeBase64Utf8(rawHeaderTitle.substringAfter(":"))?.trim()
+                    } else {
+                        rawHeaderTitle.trim()
+                    }
+                }?.ifBlank { null }
+
                 val profiles = UniversalConfigParser.parseBatch(
-                    rawInput = body,
-                    defaultEcosystem = ecosystem,
+                    rawInput = decodedBody.normalizedBody,
+                    defaultEcosystem = resolvedEco,
                     subscriptionId = subscriptionId
                 )
                 if (profiles.isEmpty()) {
@@ -72,10 +88,12 @@ class SubscriptionFetcher(
                 }
                 FetchedSubscriptionResult(
                     profiles = profiles,
-                    uploadBytes = parsedQuota["upload"],
-                    downloadBytes = parsedQuota["download"],
-                    totalBytes = parsedQuota["total"],
-                    expireEpochSec = parsedQuota["expire"]
+                    normalizedUrl = resolvedUrl,
+                    profileTitle = headerTitle ?: decodedBody.profileTitle ?: parsedLink?.suggestedName,
+                    uploadBytes = parsedQuota["upload"] ?: decodedBody.uploadBytes,
+                    downloadBytes = parsedQuota["download"] ?: decodedBody.downloadBytes,
+                    totalBytes = parsedQuota["total"] ?: decodedBody.totalBytes,
+                    expireEpochSec = parsedQuota["expire"] ?: decodedBody.expireEpochSec
                 )
             }
         }

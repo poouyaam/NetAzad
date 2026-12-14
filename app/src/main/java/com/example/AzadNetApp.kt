@@ -1,7 +1,9 @@
 package com.example
 
 import android.app.Application
+import com.example.core.network.NetworkSpeedAndReachabilityTester
 import com.example.core.network.SubscriptionFetcher
+import com.example.core.network.UpstreamProxyBotAndMonitor
 import com.example.core.network.VpnGateClient
 import com.example.core.network.WarpRegistrationClient
 import com.example.data.local.AzadDatabase
@@ -19,6 +21,18 @@ class AzadNetApp : Application() {
     val warpClient: WarpRegistrationClient by lazy { WarpRegistrationClient() }
     val vpnGateClient: VpnGateClient by lazy { VpnGateClient() }
     val subscriptionFetcher: SubscriptionFetcher by lazy { SubscriptionFetcher() }
+    val speedAndReachabilityTester: NetworkSpeedAndReachabilityTester by lazy {
+        NetworkSpeedAndReachabilityTester(subscriptionFetcher)
+    }
+    val upstreamProxyBot: UpstreamProxyBotAndMonitor by lazy {
+        UpstreamProxyBotAndMonitor(
+            dao = database.azadDao(),
+            subscriptionFetcher = subscriptionFetcher,
+            speedTester = speedAndReachabilityTester,
+            vpnGateClient = vpnGateClient,
+            warpClient = warpClient
+        )
+    }
 
     @Volatile
     private var libboxInitialized = false

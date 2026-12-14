@@ -6,18 +6,31 @@ import androidx.lifecycle.viewModelScope
 import com.example.AzadNetApp
 import com.example.core.parser.AmneziaCodec
 import com.example.core.parser.SingBoxConfigBuilder
+import com.example.core.parser.SubscriptionLinkParser
 import com.example.core.parser.UniversalConfigParser
 import com.example.data.local.SubscriptionEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnProfileEntity
+import com.example.data.model.AdvancedRoutingConfig
+import com.example.data.model.BotRepoSource
+import com.example.data.model.BotSyncReport
 import com.example.data.model.ConnectionMethod
 import com.example.data.model.ConnectionOrigin
+import com.example.data.model.ConnectionVerificationReport
+import com.example.data.model.CustomRoutingRule
 import com.example.data.model.DiagnosticResult
 import com.example.data.model.EgressIpInfo
+import com.example.data.model.ManagedServiceStatus
 import com.example.data.model.QuickVpnPreset
 import com.example.data.model.RoutingMode
+import com.example.data.model.RoutingRuleAction
+import com.example.data.model.RoutingRuleMatchType
+import com.example.data.model.ServerBenchmarkResult
+import com.example.data.model.ServiceHealthStatus
 import com.example.data.model.SourceEcosystem
+import com.example.data.model.SpeedTestResult
 import com.example.data.model.TunnelEngineType
+import com.example.data.model.VerificationOverallStatus
 import com.example.data.model.VpnConnectionState
 import com.example.data.model.VpnGateNode
 import com.example.data.model.VpnProtocol
@@ -35,9 +48,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class AzadViewModel(application: Application) : AndroidViewModel(application) {
@@ -49,6 +64,8 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     private val warpClient = app.warpClient
     private val vpnGateClient = app.vpnGateClient
     private val subFetcher = app.subscriptionFetcher
+    private val speedTester = app.speedAndReachabilityTester
+    private val proxyBot = app.upstreamProxyBot
 
     val settings: StateFlow<UserSettings> = prefs.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
@@ -75,6 +92,21 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     private val _egressIpInfo = MutableStateFlow<EgressIpInfo?>(null)
     val egressIpInfo: StateFlow<EgressIpInfo?> = _egressIpInfo.asStateFlow()
 
+    private val _verificationReport = MutableStateFlow<ConnectionVerificationReport?>(null)
+    val verificationReport: StateFlow<ConnectionVerificationReport?> = _verificationReport.asStateFlow()
+
+    private val _isVerifyingConnection = MutableStateFlow(false)
+    val isVerifyingConnection: StateFlow<Boolean> = _isVerifyingConnection.asStateFlow()
+
+    private val _speedTestResult = MutableStateFlow<SpeedTestResult?>(null)
+    val speedTestResult: StateFlow<SpeedTestResult?> = _speedTestResult.asStateFlow()
+
+    private val _isRunningSpeedTest = MutableStateFlow(false)
+    val isRunningSpeedTest: StateFlow<Boolean> = _isRunningSpeedTest.asStateFlow()
+
+    private val _serverBenchmarks = MutableStateFlow<Map<String, ServerBenchmarkResult>>(emptyMap())
+    val serverBenchmarks: StateFlow<Map<String, ServerBenchmarkResult>> = _serverBenchmarks.asStateFlow()
+
     private val _vpnGateNodes = MutableStateFlow<List<VpnGateNode>>(emptyList())
     val vpnGateNodes: StateFlow<List<VpnGateNode>> = _vpnGateNodes.asStateFlow()
 
@@ -93,19 +125,52 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     private val _isScanningWarp = MutableStateFlow(false)
     val isScanningWarp: StateFlow<Boolean> = _isScanningWarp.asStateFlow()
 
+    private val _serviceStatuses = MutableStateFlow<List<ManagedServiceStatus>>(defaultInitialServiceStatuses())
+    val serviceStatuses: StateFlow<List<ManagedServiceStatus>> = _serviceStatuses.asStateFlow()
+
+    private val _botSyncReport = MutableStateFlow<BotSyncReport?>(null)
+    val botSyncReport: StateFlow<BotSyncReport?> = _botSyncReport.asStateFlow()
+
+    private val _isAuditingServices = MutableStateFlow(false)
+    val isAuditingServices: StateFlow<Boolean> = _isAuditingServices.asStateFlow()
+
+    private val _isBotSyncing = MutableStateFlow(false)
+    val isBotSyncing: StateFlow<Boolean> = _isBotSyncing.asStateFlow()
+
     private var connectJob: Job? = null
-    private var lastWasConnected = false
+    private var verifyJob: Job? = null
+    private var lastVerifiedSessionKey: String? = null
 
     init {
         viewModelScope.launch {
             connectionState.collect { state ->
-                val isNowConnected = state is VpnConnectionState.Connected
-                if (isNowConnected && !lastWasConnected) {
-                    lastWasConnected = true
-                    delay(450L)
-                    checkEgressIp(silent = true)
-                } else if (!isNowConnected) {
-                    lastWasConnected = false
+                if (state is VpnConnectionState.Connected) {
+                    val sessionKey = "${state.profileId}|${state.origin.name}|${state.startedAtMs}"
+                    if (sessionKey != lastVerifiedSessionKey) {
+                        lastVerifiedSessionKey = sessionKey
+                        verifyActiveVpnConnectionInternal(delayBeforeProbeMs = 550L)
+                    }
+                } else {
+                    lastVerifiedSessionKey = null
+                    verifyJob?.cancel()
+                    verifyJob = null
+                    _verificationReport.value = null
+                    _isVerifyingConnection.value = false
+                }
+            }
+        }
+
+        // Auto-control services & pull latest verified proxies from upstream repos when due
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(1800L)
+            val initial = runCatching { prefs.settingsFlow.first() }.getOrNull() ?: return@launch
+            val intervalMs = initial.autoSyncIntervalHours.coerceAtLeast(1) * 3_600_000L
+            val now = System.currentTimeMillis()
+            if (initial.autoSyncEnabled && (initial.lastBotSyncAtMs == 0L || now - initial.lastBotSyncAtMs >= intervalMs)) {
+                withTimeoutOrNull(25_000L) {
+                    runCatching {
+                        syncAllServicesAndRunBotInternal(silent = true, snapshotSettings = initial)
+                    }
                 }
             }
         }
@@ -818,6 +883,53 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
                     UniversalConfigParser.parseBatch(rawText, ecosystem)
                 }
                 if (parsed.isEmpty()) {
+                    val subLinks = SubscriptionLinkParser.extractSubscriptionLinks(rawText)
+                    if (subLinks.isNotEmpty()) {
+                        var importedProfiles = 0
+                        var lastErr: String? = null
+                        for (link in subLinks) {
+                            val subId = UUID.randomUUID().toString()
+                            val resolvedEco = link.inferredEcosystem ?: if (ecosystem == SourceEcosystem.CUSTOM) SourceEcosystem.HIDDIFY else ecosystem
+                            subFetcher.fetchSubscription(link.normalizedUrl, resolvedEco, subId).onSuccess { fetched ->
+                                dao.upsertSubscription(
+                                    SubscriptionEntity(
+                                        id = subId,
+                                        name = fetched.profileTitle ?: link.suggestedName ?: link.normalizedUrl.substringAfter("://").substringBefore("/"),
+                                        url = fetched.normalizedUrl ?: link.normalizedUrl,
+                                        ecosystem = resolvedEco.name,
+                                        lastUpdatedAt = System.currentTimeMillis(),
+                                        profileCount = fetched.profiles.size,
+                                        uploadBytes = fetched.uploadBytes,
+                                        downloadBytes = fetched.downloadBytes,
+                                        totalBytes = fetched.totalBytes,
+                                        expireEpochSec = fetched.expireEpochSec
+                                    )
+                                )
+                                dao.upsertProfiles(fetched.profiles)
+                                if (selectedProfile.value == null && fetched.profiles.isNotEmpty()) {
+                                    prefs.setSelectedProfileId(fetched.profiles.first().id)
+                                }
+                                importedProfiles += fetched.profiles.size
+                            }.onFailure { err ->
+                                lastErr = err.message
+                            }
+                        }
+                        _statusBanner.value = if (importedProfiles > 0) {
+                            if (settings.value.language == "en") {
+                                "Imported $importedProfiles server(s) from ${subLinks.size} subscription link(s)."
+                            } else {
+                                "$importedProfiles سرور از ${subLinks.size} لینک سابسکریپشن وارد شد."
+                            }
+                        } else {
+                            lastErr ?: if (settings.value.language == "en") {
+                                "Failed to fetch subscription link."
+                            } else {
+                                "دریافت اطلاعات از لینک سابسکریپشن ناموفق بود."
+                            }
+                        }
+                        return@launch
+                    }
+
                     _statusBanner.value = if (settings.value.language == "en") {
                         "No valid VPN/Proxy configurations detected."
                     } else {
@@ -861,15 +973,23 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isBusy.value = true
             try {
+                val parsedLink = SubscriptionLinkParser.parseSubscriptionLink(url)
+                val normalizedUrl = parsedLink?.normalizedUrl ?: url.trim()
+                val resolvedEco = parsedLink?.inferredEcosystem ?: ecosystem
                 val subId = UUID.randomUUID().toString()
-                val res = subFetcher.fetchSubscription(url, ecosystem, subId)
+                val res = subFetcher.fetchSubscription(normalizedUrl, resolvedEco, subId)
                 res.onSuccess { fetched ->
+                    val resolvedName = name.trim().ifBlank {
+                        fetched.profileTitle
+                            ?: parsedLink?.suggestedName
+                            ?: normalizedUrl.substringAfter("://").substringBefore("/")
+                    }
                     dao.upsertSubscription(
                         SubscriptionEntity(
                             id = subId,
-                            name = name.ifBlank { url.substringAfter("://").substringBefore("/") },
-                            url = url.trim(),
-                            ecosystem = ecosystem.name,
+                            name = resolvedName,
+                            url = fetched.normalizedUrl ?: normalizedUrl,
+                            ecosystem = resolvedEco.name,
                             lastUpdatedAt = System.currentTimeMillis(),
                             profileCount = fetched.profiles.size,
                             uploadBytes = fetched.uploadBytes,
@@ -962,14 +1082,20 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
             _isBusy.value = true
             try {
                 val list = dao.getAllProfilesSnapshot()
-                coroutineScope {
+                val updatedMap = _serverBenchmarks.value.toMutableMap()
+                val results = coroutineScope {
                     list.map { p ->
                         async {
-                            val rtt = subFetcher.measureTcpLatency(p.serverAddress, p.serverPort)
-                            dao.updateLatency(p.id, rtt, System.currentTimeMillis())
+                            val bench = speedTester.benchmarkServer(p)
+                            dao.updateLatency(p.id, bench.tcpLatencyMs ?: -1, bench.checkedAtMs)
+                            bench
                         }
                     }.awaitAll()
                 }
+                results.forEach { updatedMap[it.profileId] = it }
+                _serverBenchmarks.value = updatedMap
+                val reachableCount = results.count { it.reachable }
+                vpnRepo.appendLog("Server latency benchmark: $reachableCount/${results.size} servers reachable")
             } finally {
                 _isBusy.value = false
             }
@@ -978,8 +1104,81 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testSingleProfileLatency(profile: VpnProfileEntity) {
         viewModelScope.launch {
-            val rtt = subFetcher.measureTcpLatency(profile.serverAddress, profile.serverPort)
-            dao.updateLatency(profile.id, rtt, System.currentTimeMillis())
+            val bench = speedTester.benchmarkServer(profile)
+            dao.updateLatency(profile.id, bench.tcpLatencyMs ?: -1, bench.checkedAtMs)
+            _serverBenchmarks.value = _serverBenchmarks.value + (profile.id to bench)
+        }
+    }
+
+    fun verifyActiveVpnConnection() {
+        verifyActiveVpnConnectionInternal(delayBeforeProbeMs = 0L)
+    }
+
+    private fun verifyActiveVpnConnectionInternal(delayBeforeProbeMs: Long) {
+        verifyJob?.cancel()
+        verifyJob = viewModelScope.launch {
+            _isVerifyingConnection.value = true
+            _verificationReport.value = ConnectionVerificationReport(
+                status = VerificationOverallStatus.CHECKING,
+                summaryMessage = if (settings.value.language == "en") {
+                    "Verifying VPN tunnel & unfiltered internet access..."
+                } else {
+                    "در حال بررسی عبور ترافیک و تایید اینترنت آزاد بدون فیلتر..."
+                }
+            )
+            try {
+                if (delayBeforeProbeMs > 0L) delay(delayBeforeProbeMs)
+                val socksPort = vpnRepo.activeMixedPort
+                val isEn = settings.value.language == "en"
+                val report = speedTester.verifyPostConnection(socksProxyPort = socksPort, isEn = isEn)
+                _verificationReport.value = report
+                if (!report.egressIp.isNullOrBlank()) {
+                    _egressIpInfo.value = EgressIpInfo(
+                        ip = report.egressIp,
+                        country = report.egressCountry,
+                        isp = report.egressIsp,
+                        city = null
+                    )
+                }
+                if (report.downloadMbps != null) {
+                    _speedTestResult.value = SpeedTestResult(
+                        latencyMs = report.tunnelLatencyMs,
+                        downloadMbps = report.downloadMbps,
+                        downloadKbps = report.downloadMbps * 125.0,
+                        endpointHost = "cloudflare.com",
+                        viaVpnTunnel = true
+                    )
+                }
+                val passedCount = report.checks.count { it.passed }
+                vpnRepo.appendLog(
+                    "Post-connect verification [${report.status.name}]: $passedCount/${report.checks.size} checks passed" +
+                        (report.tunnelLatencyMs?.let { ", delay=${it}ms" } ?: "") +
+                        (report.downloadMbps?.let { ", speed=%.2f Mbps".format(it) } ?: "") +
+                        (report.egressIp?.let { ", exit=$it" } ?: "")
+                )
+            } finally {
+                _isVerifyingConnection.value = false
+            }
+        }
+    }
+
+    fun runDownloadSpeedTest() {
+        viewModelScope.launch {
+            _isRunningSpeedTest.value = true
+            try {
+                val res = speedTester.runDownloadSpeedTest(socksProxyPort = vpnRepo.activeMixedPort)
+                _speedTestResult.value = res
+                if (res.downloadMbps != null) {
+                    vpnRepo.appendLog(
+                        "Speed test (${res.endpointHost}): %.2f Mbps, HTTP delay=${res.latencyMs ?: -1}ms"
+                            .format(res.downloadMbps)
+                    )
+                } else {
+                    vpnRepo.appendLog("Speed test failed: ${res.errorMessage}")
+                }
+            } finally {
+                _isRunningSpeedTest.value = false
+            }
         }
     }
 
@@ -1106,4 +1305,270 @@ class AzadViewModel(application: Application) : AndroidViewModel(application) {
     fun setMtu(mtu: Int) { viewModelScope.launch { prefs.setMtu(mtu) } }
     fun setDarkTheme(dark: Boolean) { viewModelScope.launch { prefs.setDarkTheme(dark) } }
     fun clearLogs() { vpnRepo.clearLogs() }
+
+    // --- Advanced Routing Rules Configuration ---
+
+    fun updateAdvancedRoutingConfig(config: AdvancedRoutingConfig) {
+        viewModelScope.launch {
+            prefs.setAdvancedRoutingConfig(config)
+        }
+    }
+
+    fun setDefaultRoutingAction(action: RoutingRuleAction) {
+        if (action == RoutingRuleAction.BLOCK) return
+        updateAdvancedRoutingConfig(settings.value.advancedRouting.copy(defaultAction = action))
+    }
+
+    fun setBypassLan(enabled: Boolean) {
+        updateAdvancedRoutingConfig(settings.value.advancedRouting.copy(bypassLan = enabled))
+    }
+
+    fun setBlockAds(enabled: Boolean) {
+        updateAdvancedRoutingConfig(settings.value.advancedRouting.copy(blockAdsAndTrackers = enabled))
+    }
+
+    fun setCountryRoutingAction(countryCode: String, action: RoutingRuleAction?) {
+        val current = settings.value.advancedRouting
+        val nextMap = current.countryActions.toMutableMap()
+        if (action == null) {
+            nextMap.remove(countryCode)
+        } else {
+            nextMap[countryCode] = action
+        }
+        updateAdvancedRoutingConfig(current.copy(countryActions = nextMap))
+    }
+
+    fun addCustomRoutingRule(
+        pattern: String,
+        matchType: RoutingRuleMatchType,
+        action: RoutingRuleAction
+    ) {
+        val clean = pattern.trim()
+        if (clean.isBlank()) return
+        val current = settings.value.advancedRouting
+        val newRule = CustomRoutingRule(
+            id = "rule_${UUID.randomUUID()}",
+            pattern = clean,
+            matchType = matchType,
+            action = action,
+            enabled = true
+        )
+        updateAdvancedRoutingConfig(current.copy(customRules = current.customRules + newRule))
+    }
+
+    fun toggleCustomRoutingRule(ruleId: String) {
+        val current = settings.value.advancedRouting
+        val next = current.customRules.map {
+            if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+        }
+        updateAdvancedRoutingConfig(current.copy(customRules = next))
+    }
+
+    fun deleteCustomRoutingRule(ruleId: String) {
+        val current = settings.value.advancedRouting
+        updateAdvancedRoutingConfig(current.copy(customRules = current.customRules.filterNot { it.id == ruleId }))
+    }
+
+    fun applyRoutingAndReconnectIfConnected() {
+        val active = connectionState.value
+        if (active is VpnConnectionState.Connected || active is VpnConnectionState.Connecting) {
+            viewModelScope.launch {
+                val activeProfile = selectedProfile.value
+                if (activeProfile != null) {
+                    vpnRepo.appendLog("Re-applying advanced routing rules to active tunnel (${activeProfile.name})...")
+                    vpnRepo.connect(activeProfile, settings.value, settings.value.connectionMethod, active.let {
+                        when (it) {
+                            is VpnConnectionState.Connected -> it.origin
+                            is VpnConnectionState.Connecting -> it.origin
+                            else -> ConnectionOrigin.HOME
+                        }
+                    })
+                } else {
+                    connectWithMethod(settings.value.connectionMethod)
+                }
+            }
+        } else {
+            _statusBanner.value = if (settings.value.language == "en") {
+                "Routing rules saved and will apply on next connect."
+            } else {
+                "قوانین مسیریابی ذخیره شد و در اتصال بعدی اعمال می‌شود."
+            }
+        }
+    }
+
+    // --- All-Service Health Control & Upstream Proxy Bot ---
+
+    fun auditAllServicesAndServers() {
+        viewModelScope.launch {
+            syncAllServicesAndRunBotInternal(silent = false, runBotCrawl = false)
+        }
+    }
+
+    fun runProxyBotAndPublish() {
+        viewModelScope.launch {
+            syncAllServicesAndRunBotInternal(silent = false, runBotCrawl = true)
+        }
+    }
+
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setAutoSyncEnabled(enabled) }
+    }
+
+    fun setAutoSyncIntervalHours(hours: Int) {
+        viewModelScope.launch { prefs.setAutoSyncIntervalHours(hours) }
+    }
+
+    fun toggleBotSource(sourceId: String) {
+        viewModelScope.launch {
+            val updated = settings.value.botSources.map {
+                if (it.id == sourceId) it.copy(enabled = !it.enabled) else it
+            }
+            prefs.setBotSources(updated)
+        }
+    }
+
+    fun addCustomBotSource(name: String, rawUrl: String) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val slugMatch = Regex("""github\.com/([^/]+/[^/]+)""").find(cleanUrl)
+        val slug = slugMatch?.groupValues?.get(1)?.removeSuffix(".git") ?: cleanUrl.substringAfter("://").substringBefore("/")
+        val cleanName = name.trim().ifBlank { slug }
+        val newSource = BotRepoSource(
+            id = "bot_custom_${UUID.randomUUID()}",
+            name = cleanName,
+            repoSlug = slug,
+            rawUrl = cleanUrl,
+            ecosystemName = SourceEcosystem.HIDDIFY.name,
+            enabled = true,
+            isCustom = true
+        )
+        viewModelScope.launch {
+            prefs.setBotSources(settings.value.botSources + newSource)
+        }
+    }
+
+    fun deleteBotSource(sourceId: String) {
+        viewModelScope.launch {
+            val updated = settings.value.botSources.filterNot { it.id == sourceId && it.isCustom }
+            prefs.setBotSources(updated)
+        }
+    }
+
+    private suspend fun syncAllServicesAndRunBotInternal(
+        silent: Boolean,
+        runBotCrawl: Boolean = true,
+        snapshotSettings: UserSettings = settings.value
+    ) {
+        if (_isAuditingServices.value || _isBotSyncing.value) return
+        _isAuditingServices.value = true
+        if (runBotCrawl) _isBotSyncing.value = true
+        _serviceStatuses.value = _serviceStatuses.value.map { it.copy(status = ServiceHealthStatus.CHECKING) }
+
+        try {
+            val statuses = proxyBot.auditCoreServices(snapshotSettings.dohServerUrl)
+            _serviceStatuses.value = statuses
+            statuses.forEach { st ->
+                vpnRepo.appendLog("Service check [${st.nameEn}]: ${st.status.name} (${st.detailEn})")
+            }
+
+            if (runBotCrawl) {
+                val report = proxyBot.crawlAndPublishUpstreamProxies(
+                    sources = snapshotSettings.botSources,
+                    selectedProfileId = snapshotSettings.selectedProfileId,
+                    onBenchmarksUpdated = { newMap ->
+                        _serverBenchmarks.value = _serverBenchmarks.value + newMap
+                    }
+                )
+                _botSyncReport.value = report
+                prefs.setLastBotSyncAtMs(report.syncedAtMs)
+                // Also refresh all user subscriptions if reachable
+                val subs = dao.observeAllSubscriptions().first().filter {
+                    it.id != com.example.core.network.UpstreamProxyBotAndMonitor.BOT_SUBSCRIPTION_ID
+                }
+                for (sub in subs) {
+                    runCatching {
+                        val fetched = subFetcher.fetchSubscription(sub.url, sub.ecosystemEnum(), sub.id).getOrNull()
+                        if (fetched != null) {
+                            dao.deleteProfilesBySubscription(sub.id)
+                            dao.upsertProfiles(fetched.profiles)
+                            dao.upsertSubscription(
+                                sub.copy(
+                                    lastUpdatedAt = System.currentTimeMillis(),
+                                    profileCount = fetched.profiles.size,
+                                    lastError = null
+                                )
+                            )
+                        }
+                    }
+                }
+                vpnRepo.appendLog(
+                    "AzadBot sync complete: fetched=${report.fetchedCount}, published=${report.verifiedPublishedCount} live nodes, pruned=${report.removedOfflineCount} dead"
+                )
+                if (!silent) {
+                    _statusBanner.value = if (snapshotSettings.language == "en") {
+                        "Bot published ${report.verifiedPublishedCount} verified servers (${report.healthyServersCount} healthy total)."
+                    } else {
+                        "ربات ${report.verifiedPublishedCount} سرور سالم جدید منتشر کرد (${report.healthyServersCount} سرور فعال کل)."
+                    }
+                }
+            } else {
+                val (healthy, removed) = proxyBot.controlAndRefreshAllServers(
+                    selectedProfileId = snapshotSettings.selectedProfileId,
+                    onBenchmarksUpdated = { newMap ->
+                        _serverBenchmarks.value = _serverBenchmarks.value + newMap
+                    }
+                )
+                vpnRepo.appendLog("Server health control: $healthy healthy, $removed dead bot nodes removed")
+                if (!silent) {
+                    _statusBanner.value = if (snapshotSettings.language == "en") {
+                        "Audited ${statuses.size} core services & $healthy healthy servers."
+                    } else {
+                        "${statuses.size} سرویس اصلی و $healthy سرور سالم بررسی و کنترل شدند."
+                    }
+                }
+            }
+        } finally {
+            _isAuditingServices.value = false
+            _isBotSyncing.value = false
+        }
+    }
+
+    private fun defaultInitialServiceStatuses(): List<ManagedServiceStatus> = listOf(
+        ManagedServiceStatus(
+            id = "svc_doh",
+            nameEn = "Encrypted DoH & Sing-Box Core",
+            nameFa = "هسته Sing-Box و DNS رمزنگاری شده",
+            endpoint = "1.1.1.1/dns-query",
+            status = ServiceHealthStatus.UNKNOWN,
+            detailEn = "Pending health audit",
+            detailFa = "در انتظار بررسی سلامت"
+        ),
+        ManagedServiceStatus(
+            id = "svc_warp",
+            nameEn = "Cloudflare WARP + AmneziaWG",
+            nameFa = "سرویس Cloudflare WARP و AmneziaWG",
+            endpoint = "engage.cloudflareclient.com:2408",
+            status = ServiceHealthStatus.UNKNOWN,
+            detailEn = "Pending endpoint scan",
+            detailFa = "در انتظار اسکن اندپوینت‌ها"
+        ),
+        ManagedServiceStatus(
+            id = "svc_vpngate",
+            nameEn = "SoftEther VPN Gate Feed (OpenVPN3)",
+            nameFa = "فید زنده SoftEther VPN Gate",
+            endpoint = "vpngate.net/api/iphone/",
+            status = ServiceHealthStatus.UNKNOWN,
+            detailEn = "Pending feed check",
+            detailFa = "در انتظار دریافت فید"
+        ),
+        ManagedServiceStatus(
+            id = "svc_github_bot",
+            nameEn = "GitHub Proxy Repo Bot CDN",
+            nameFa = "مخازن گیت‌هاب ربات پروکسی",
+            endpoint = "raw.githubusercontent.com:443",
+            status = ServiceHealthStatus.UNKNOWN,
+            detailEn = "Pending TLS 443 check",
+            detailFa = "در انتظار بررسی دسترسی مخازن"
+        )
+    )
 }
